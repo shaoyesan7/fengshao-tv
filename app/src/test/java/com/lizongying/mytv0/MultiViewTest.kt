@@ -82,4 +82,37 @@ class MultiViewTest {
         assertEquals(MultiView.ResumeAction.PREPARE_AND_PLAY,
             MultiView.resumeAction(1, hasModel = false, isCatchup = false))
     }
+
+    @Test
+    fun pickerPickIntoSelectedCell() {
+        val s = MultiView.State(4, 0, 100)
+        // Picking without the picker open does nothing.
+        assertFalse(s.pickChannel(50, 100))
+        s.select(2)
+        s.openPicker()
+        assertTrue(s.pickerOpen)
+        assertFalse(s.pickChannel(100, 100))
+        assertTrue(s.pickerOpen)
+        assertTrue(s.pickChannel(50, 100))
+        assertFalse(s.pickerOpen)
+        assertEquals(50, s.channels[2])
+        // Other cells untouched; marking finds the playing cell.
+        assertEquals(listOf(2), s.cellsPlaying(50))
+        assertEquals(listOf(0), s.cellsPlaying(0))
+        // Same channel in two cells marks both; hidden cells not marked.
+        s.openPicker(); s.select(0); assertTrue(s.pickChannel(50, 100))
+        assertEquals(listOf(0, 2), s.cellsPlaying(50))
+        s.toggleCount()
+        assertEquals(listOf(0), s.cellsPlaying(50))
+        s.openPicker(); s.closePicker(); assertFalse(s.pickerOpen)
+    }
+
+    @Test
+    fun tapGestures() {
+        assertEquals(MultiView.TapAction.SELECT, MultiView.tapAction(false, false, 10_000))
+        assertEquals(MultiView.TapAction.OPEN_PICKER, MultiView.tapAction(true, false, 10_000))
+        assertEquals(MultiView.TapAction.FULLSCREEN, MultiView.tapAction(true, true, 200))
+        assertEquals(MultiView.TapAction.FULLSCREEN, MultiView.tapAction(false, true, 399))
+        assertEquals(MultiView.TapAction.OPEN_PICKER, MultiView.tapAction(true, true, 400))
+    }
 }

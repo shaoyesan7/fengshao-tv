@@ -433,7 +433,7 @@ class MainActivity : AppCompatActivity() {
         window.decorView.post {
             playerFragment.pausePlayback()
             multiViewFragment.start()
-            "多画面：上下换台，菜单键切2/4，OK全屏，返回退出".showToast()
+            "多画面：OK选台，长按OK全屏，上下换台，菜单键切2/4，返回退出".showToast()
         }
     }
 
@@ -643,7 +643,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun back() {
         if (multiViewFragment.active) {
-            exitMultiView()
+            if (multiViewFragment.pickerOpen) multiViewFragment.closePicker()
+            else exitMultiView()
             return
         }
 
@@ -756,6 +757,14 @@ class MainActivity : AppCompatActivity() {
     fun onKey(keyCode: Int): Boolean {
         Log.d(TAG, "keyCode $keyCode")
         if (multiViewFragment.active) {
+            if (multiViewFragment.pickerOpen) {
+                // Picker list handles up/down/OK via focus; back only closes it.
+                if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    multiViewFragment.closePicker()
+                    return true
+                }
+                return false
+            }
             when (keyCode) {
                 KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                     exitMultiView()
@@ -766,7 +775,8 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
-                    multiViewFragment.fullscreen()
+                    // Short OK opens the picker (long OK = fullscreen, see onKeyDown).
+                    multiViewFragment.openPicker()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -891,12 +901,45 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    private var okLongPressed = false
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
+        ) {
+            if (event?.repeatCount == 0) {
+                okLongPressed = false
+                event.startTracking()
+            }
+            return true
+        }
         if (onKey(keyCode)) {
             return true
         }
 
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent?): Boolean {
+        if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
+        ) {
+            okLongPressed = true
+            multiViewFragment.fullscreen()
+            return true
+        }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
+        ) {
+            if (!okLongPressed) multiViewFragment.openPicker()
+            okLongPressed = false
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onResume() {

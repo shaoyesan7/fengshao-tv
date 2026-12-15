@@ -44,7 +44,38 @@ object MultiView {
         }
 
         fun fullscreenChannel(): Int = channels[selected]
+
+        var pickerOpen: Boolean = false
+            private set
+
+        fun openPicker() { pickerOpen = true }
+        fun closePicker() { pickerOpen = false }
+
+        /** Pick a channel from the list into the selected cell; closes the picker. */
+        fun pickChannel(index: Int, channelCount: Int): Boolean {
+            if (!pickerOpen || index !in 0 until channelCount) return false
+            channels[selected] = index
+            pickerOpen = false
+            return true
+        }
+
+        /** Visible cells currently playing [index] (for marking in the picker list). */
+        fun cellsPlaying(index: Int): List<Int> =
+            (0 until count).filter { channels[it] == index }
     }
+
+    enum class TapAction { SELECT, OPEN_PICKER, FULLSCREEN }
+
+    /**
+     * Cell tap gestures: tap an unselected cell selects it, tap the selected
+     * cell opens the channel picker, double-tap goes fullscreen.
+     */
+    fun tapAction(wasSelected: Boolean, sameCellAsLastTap: Boolean, msSinceLastTap: Long): TapAction =
+        when {
+            sameCellAsLastTap && msSinceLastTap < 400 -> TapAction.FULLSCREEN
+            wasSelected -> TapAction.OPEN_PICKER
+            else -> TapAction.SELECT
+        }
 
     enum class ResumeAction { REPLAY_CURRENT, PLAY_ONLY, PREPARE_AND_PLAY }
 

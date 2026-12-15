@@ -12,6 +12,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.annotation.OptIn
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
@@ -27,14 +29,21 @@ import com.lizongying.mytv0.models.TVModel
 
 /**
  * Multi-view overlay: 2 cells by default, menu key toggles 4.
- * Sound follows the selected cell; tap selects, double-tap / OK goes fullscreen;
- * up/down changes the selected cell's channel; back exits to single view.
+ * Sound follows the selected cell. Tap an unselected cell to select it, tap the
+ * selected cell (or remote OK) to open the channel picker for that cell,
+ * double-tap / long-press OK goes fullscreen; up/down changes the selected
+ * cell's channel; back closes the picker first, then exits to single view.
  * Each cell caps video at 720p with small buffers to survive the N1 (2GB).
  */
 class MultiViewFragment : Fragment() {
 
     private lateinit var viewModel: MainViewModel
-    private var root: LinearLayout? = null
+    private var root: FrameLayout? = null
+    private var grid: LinearLayout? = null
+    private var pickerPanel: LinearLayout? = null
+    private var pickerList: RecyclerView? = null
+    private var pickerHeader: TextView? = null
+    private var pendingPicker: Runnable? = null
     private var state: MultiView.State? = null
     private val players = mutableListOf<ExoPlayer?>()
     private val cellViews = mutableListOf<FrameLayout>()
@@ -48,15 +57,21 @@ class MultiViewFragment : Fragment() {
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View {
         viewModel = ViewModelProvider(requireActivity())[MainViewModel::class.java]
-        val layout = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
+        val frame = FrameLayout(requireContext()).apply {
             setBackgroundColor(Color.BLACK)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root = layout
-        return layout
+        grid = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        frame.addView(grid)
+        root = frame
+        return frame
     }
 
     fun start() {
@@ -72,10 +87,15 @@ class MultiViewFragment : Fragment() {
         rebuild()
     }
 
+    val pickerOpen: Boolean get() = state?.pickerOpen == true
+
     fun stop() {
         active = false
+        cancelPendingPicker()
+        state?.closePicker()
+        pickerPanel?.visibility = View.GONE
         releasePlayers()
-        root?.removeAllViews()
+        grid?.removeAllViews()
         cellViews.clear()
         titleViews.clear()
     }
@@ -94,7 +114,7 @@ class MultiViewFragment : Fragment() {
     @OptIn(UnstableApi::class)
     private fun rebuild() {
         val st = state ?: return
-        val layout = root ?: return
+        val layout = grid ?: return
         releasePlayers()
         layout.removeAllViews()
         cellViews.clear()
@@ -115,7 +135,6 @@ class MultiViewFragment : Fragment() {
                 val frame = FrameLayout(requireContext()).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                     isFocusable = true
-                    isFocusableInTouchMode = true
                     setBackgroundColor(Color.BLACK)
                 }
                 val playerView = PlayerView(requireContext()).apply {
@@ -236,16 +255,171 @@ class MultiViewFragment : Fragment() {
     }
 
     private fun onCellTap(cell: Int) {
+        val st = state ?: return
+        if (st.pickerOpen) return
         val now = System.currentTimeMillis()
-        if (cell == lastTapCell && now - lastTapTime < 400) {
-            select(cell)
-            fullscreen()
-            return
-        }
+        val action = MultiView.tapAction(
+            wasSelected = st.selected == cell,
+            sameCellAsLastTap = cell == lastTapCell,
+            msSinceLastTap = now - lastTapTime,
+        )
         lastTapCell = cell
         lastTapTime = now
-        select(cell)
-        cellViews.getOrNull(cell)?.requestFocus()
+        when (action) {
+            MultiView.TapAction.FULLSCREEN -> {
+                cancelPendingPicker()
+                select(cell)
+                fullscreen()
+            }
+            MultiView.TapAction.OPEN_PICKER -> {
+                // Wait out the double-tap window before opening the picker.
+                cancelPendingPicker()
+                val r = Runnable { openPicker() }
+                pendingPicker = r
+                cellViews.getOrNull(cell)?.postDelayed(r, 400)
+            }
+            MultiView.TapAction.SELECT -> select(cell)
+        }
+    }
+
+    private fun cancelPendingPicker() {
+        pendingPicker?.let { cellViews.firstOrNull()?.removeCallbacks(it) }
+        pendingPicker = null
+    }
+
+    /** Channel picker overlay for the selected cell. */
+    fun openPicker() {
+        val st = state ?: return
+        if (!active) return
+        cancelPendingPicker()
+        st.openPicker()
+        val panel = pickerPanel ?: buildPicker().also { root?.addView(it) }
+        pickerHeader?.text = "给格${st.selected + 1}选台（当前：${channelTitle(st.selected)}）"
+        pickerList?.adapter = PickerAdapter()
+        panel.visibility = View.VISIBLE
+        val current = st.channels[st.selected]
+        val pos = pickerItems().indexOfFirst { it.channelIndex == current }
+        if (pos >= 0) {
+            (pickerList?.layoutManager as? LinearLayoutManager)
+                ?.scrollToPositionWithOffset(pos, 0)
+            pickerList?.post {
+                pickerList?.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+            }
+        }
+    }
+
+    fun closePicker() {
+        state?.closePicker()
+        pickerPanel?.visibility = View.GONE
+        state?.let { cellViews.getOrNull(it.selected)?.requestFocus() }
+    }
+
+    private data class PickerItem(val label: String, val channelIndex: Int) // -1 = group header
+
+    private fun pickerItems(): List<PickerItem> {
+        val items = mutableListOf<PickerItem>()
+        var lastGroup: String? = null
+        viewModel.listModel.forEachIndexed { i, m ->
+            val g = m.tv.group.ifBlank { "全部频道" }
+            if (g != lastGroup) {
+                items.add(PickerItem(g, -1))
+                lastGroup = g
+            }
+            items.add(PickerItem(m.tv.title, i))
+        }
+        return items
+    }
+
+    private fun buildPicker(): LinearLayout {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xE61A1A1A.toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                (resources.displayMetrics.widthPixels * 0.42).toInt(),
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END
+            )
+            visibility = View.GONE
+        }
+        pickerHeader = TextView(ctx).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setPadding((16 * density).toInt(), (12 * density).toInt(),
+                (16 * density).toInt(), (12 * density).toInt())
+        }
+        pickerList = RecyclerView(ctx).apply {
+            layoutManager = LinearLayoutManager(ctx)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        panel.addView(pickerHeader)
+        panel.addView(pickerList)
+        pickerPanel = panel
+        return panel
+    }
+
+    private inner class PickerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private val items = pickerItems()
+        override fun getItemCount() = items.size
+        override fun getItemViewType(position: Int) =
+            if (items[position].channelIndex < 0) 0 else 1
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val tv = TextView(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                val d = resources.displayMetrics.density
+                setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
+                if (viewType == 0) {
+                    textSize = 13f
+                    setTextColor(0xFF00BFA5.toInt())
+                } else {
+                    textSize = 16f
+                    setTextColor(Color.WHITE)
+                    isFocusable = true
+                    isClickable = true
+                }
+            }
+            return object : RecyclerView.ViewHolder(tv) {}
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val item = items[position]
+            val tv = holder.itemView as TextView
+            if (item.channelIndex < 0) {
+                tv.text = item.label
+                return
+            }
+            val st = state
+            val marks = st?.cellsPlaying(item.channelIndex)
+                ?.joinToString("") { " ▶格${it + 1}" } ?: ""
+            tv.text = item.label + marks
+            tv.setBackgroundColor(
+                if (st != null && st.channels[st.selected] == item.channelIndex)
+                    0xFF00695C.toInt() else Color.TRANSPARENT
+            )
+            tv.setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(
+                    when {
+                        hasFocus -> 0xFF00897B.toInt()
+                        st != null && st.channels[st.selected] == item.channelIndex ->
+                            0xFF00695C.toInt()
+                        else -> Color.TRANSPARENT
+                    }
+                )
+            }
+            tv.setOnClickListener {
+                val s2 = state ?: return@setOnClickListener
+                if (s2.pickChannel(item.channelIndex, viewModel.listModel.size)) {
+                    pickerPanel?.visibility = View.GONE
+                    playCell(s2.selected)
+                    cellViews.getOrNull(s2.selected)?.requestFocus()
+                }
+            }
+        }
     }
 
     /** Up/down from remote: change the selected cell's channel. */
@@ -280,6 +454,10 @@ class MultiViewFragment : Fragment() {
     override fun onDestroyView() {
         stop()
         root = null
+        grid = null
+        pickerPanel = null
+        pickerList = null
+        pickerHeader = null
         super.onDestroyView()
     }
 
