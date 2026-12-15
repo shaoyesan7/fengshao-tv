@@ -11,6 +11,7 @@ import com.lizongying.mytv0.AutoRefresh
 import com.lizongying.mytv0.ImageHelper
 import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.M3uParser
+import com.lizongying.mytv0.PlayingChannel
 import com.lizongying.mytv0.MyTVApplication
 import com.lizongying.mytv0.R
 import com.lizongying.mytv0.SP
@@ -580,6 +581,18 @@ class MainViewModel : ViewModel() {
             return false
         }
 
+        // Remember what is playing before the rebuild replaces every
+        // TVModel: a silent refresh must not reset positions away from
+        // the channel still streaming (guide then shows another
+        // channel's programmes until the user re-selects).
+        val playingBefore = if (initialized) {
+            groupModel.getPlaying()?.tv?.let {
+                PlayingChannel.Identity(it.group, it.name, it.title, it.tvgId)
+            }
+        } else {
+            null
+        }
+
         groupModel.initTVGroup()
 
         val map: MutableMap<String, MutableList<TVModel>> = mutableMapOf()
@@ -613,7 +626,30 @@ class MainViewModel : ViewModel() {
         // 全部频道
         groupModel.tvGroupValue[1].setTVListModel(listModel)
 
-        if (string != cacheChannels && g.encode(string) != cacheChannels) {
+        val restored = playingBefore?.let { playing ->
+            val idx = PlayingChannel.findIndex(
+                playing,
+                listModelNew.map {
+                    PlayingChannel.Identity(
+                        it.tv.group, it.tv.name, it.tv.title, it.tv.tvgId
+                    )
+                }
+            )
+            if (idx >= 0) {
+                val m = listModelNew[idx]
+                groupModel.setPosition(m.getGroupIndexInAll())
+                groupModel.setPositionPlaying()
+                groupModel.getCurrentList()?.let {
+                    it.setPosition(m.listIndex)
+                    it.setPositionPlaying()
+                }
+                Log.i(TAG, "playing channel restored after rebuild: ${m.tv.name}")
+                true
+            } else {
+                false
+            }
+        } ?: false
+        if (!restored && string != cacheChannels && g.encode(string) != cacheChannels) {
             groupModel.initPosition()
         }
 

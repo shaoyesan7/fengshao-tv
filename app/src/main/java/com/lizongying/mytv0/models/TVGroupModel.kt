@@ -117,6 +117,20 @@ class TVGroupModel : ViewModel() {
         return getCurrentList()?.getCurrent()
     }
 
+    /**
+     * The channel actually playing, by playing positions. getCurrent()
+     * follows menu focus, which diverges after browsing groups or a
+     * silent subscription refresh resetting positions -- the guide
+     * then showed another channel's programmes (风云足球 -> CCTV-4).
+     */
+    fun getPlaying(): TVModel? {
+        if (tvGroupValue.size < 3 || tvGroupValue[1].size() == 0) {
+            return null
+        }
+        return getTVListModelNotFilter(positionPlayingValue)?.getPlaying()
+            ?: getCurrent()
+    }
+
     fun getCurrentList(): TVListModel? {
         return getTVListModelNotFilter(positionValue)
     }

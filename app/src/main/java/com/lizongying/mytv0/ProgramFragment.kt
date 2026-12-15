@@ -7,7 +7,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModelProvider
+import com.lizongying.mytv0.models.TVModel
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lizongying.mytv0.data.EPG
@@ -75,10 +77,31 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
         handler.postDelayed(hideRunnable, delay)
     }
 
+    // The model whose guide is on screen. EPG arrives asynchronously
+    // (cache first, network refresh after); without observing it the
+    // guide kept whatever snapshot it opened with -- another
+    // channel's programmes after a refresh/channel change -- until
+    // the user re-selected the channel and reopened it.
+    private var boundModel: TVModel? = null
+    private val epgObserver = Observer<List<EPG>> {
+        if (isVisible) bind()
+    }
+
     fun onVisible() {
+        val model = viewModel.groupModel.getPlaying()
+        if (model !== boundModel) {
+            boundModel?.epg?.removeObserver(epgObserver)
+            boundModel = model
+            boundModel?.epg?.observeForever(epgObserver)
+        }
+        bind()
+    }
+
+    private fun bind() {
         val context = requireActivity()
 
-        viewModel.groupModel.getCurrent()?.let {
+        // Always the playing channel's guide, never menu focus.
+        (viewModel.groupModel.getPlaying() ?: boundModel)?.let {
             val now = Utils.getDateTimestamp()
             val programs = ProgramGuide.dedupe(it.epgValue)
             val index = ProgramGuide.currentIndex(programs, now)
@@ -139,6 +162,8 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
     }
 
     override fun onDestroyView() {
+        boundModel?.epg?.removeObserver(epgObserver)
+        boundModel = null
         super.onDestroyView()
         _binding = null
     }
@@ -148,7 +173,7 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
     }
 
     override fun onItemClick(epg: EPG) {
-        val tvModel = viewModel.groupModel.getCurrent() ?: return
+        val tvModel = viewModel.groupModel.getPlaying() ?: boundModel ?: return
         if (epg.beginTime > Utils.getDateTimestamp()) {
             return
         }

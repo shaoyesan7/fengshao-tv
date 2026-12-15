@@ -22,7 +22,7 @@ class EpgMatcherTest {
         ch("CCTV4欧洲"), ch("CCTV4美洲"), ch("CCTV4中文国际"),
         ch("CCTV5"), ch("CCTV5+", "CCTV5PLUS"), ch("CCTV6"), ch("CCTV10"),
         ch("CCTV10科教"), ch("CCTV13"), ch("CCTV13新闻"),
-        ch("CCTV风云足球"), ch("足球"), ch("怀旧剧场"), ch("CCTV怀旧剧场"),
+        ch("CCTV风云足球"), ch("风云足球"), ch("足球"), ch("怀旧剧场"), ch("CCTV怀旧剧场"),
         ch("辽宁卫视"), ch("辽宁都市"), ch("辽宁影视剧"), ch("辽宁体育休闲"),
         ch("湖南卫视"), ch("湖南电影"), ch("电影频道"), ch("CHC动作电影"),
         ch("山东教育"), ch("山东教育卫视"), ch("农林卫视"), ch("陕西农林卫视"),
@@ -39,6 +39,10 @@ class EpgMatcherTest {
         assertEquals("辽宁卫视", match("辽宁卫视", "辽宁卫视"))
         assertEquals("CCTV4欧洲", match("CCTV4欧洲", "CCTV4欧洲"))
         assertEquals("CCTV5+", match("CCTV5+", "CCTV-5+"))
+        // 真机形态：源 tvg-id="风云足球" tvg-name="CCTV-风云足球"，
+        // EPG id="风云足球"。必须配对风云足球自己的单，
+        // 不能落到足球/CCTV风云足球/CCTV4中文国际。
+        assertEquals("风云足球", match("风云足球", "CCTV-风云足球"))
     }
 
     @Test

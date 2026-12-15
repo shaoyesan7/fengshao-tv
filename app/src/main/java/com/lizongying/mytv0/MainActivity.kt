@@ -452,7 +452,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun onPlayEnd() {
-        val tvModel = viewModel.groupModel.getCurrent()!!
+        val tvModel = viewModel.groupModel.getPlaying()!!
         if (SP.repeatInfo) {
             infoFragment.show(tvModel)
             if (SP.channelNum) {
@@ -705,7 +705,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        viewModel.groupModel.getCurrent()?.let {
+        viewModel.groupModel.getPlaying()?.let {
             if (it.epgValue.isEmpty()) {
                 R.string.epg_is_empty.showToast()
                 return

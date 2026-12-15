@@ -135,6 +135,14 @@ class TVListModel(private val name: String, private val groupIndex: Int) : ViewM
         return getTVModel(positionValue)
     }
 
+    /** The channel actually playing in this list (not menu focus). */
+    fun getPlaying(): TVModel? {
+        if (positionPlayingValue < 0 || positionPlayingValue >= size()) {
+            return null
+        }
+        return tvListValue[positionPlayingValue]
+    }
+
     fun getPrev(): TVModel? {
         if (size() == 0) {
             return null
