@@ -71,6 +71,11 @@ class MultiViewFragment : Fragment() {
     private var generation = 0
     private val cellViews = mutableListOf<FrameLayout>()
     private val titleViews = mutableListOf<TextView>()
+    private val statusViews = mutableListOf<TextView>()
+    private val cellFirstFrame = mutableListOf<Boolean>()
+    private val cellTokens = mutableListOf<Int>()
+    private val cellSurfaceFallbackUsed = mutableListOf<Boolean>()
+    private val cellIsTexture = mutableListOf<Boolean>()
     private val cellResolutions = mutableListOf<String>()
     private var lastTapCell = -1
     private var lastTapTime = 0L
@@ -186,6 +191,11 @@ class MultiViewFragment : Fragment() {
         playerViews.clear()
         cellViews.clear()
         titleViews.clear()
+        statusViews.clear()
+        cellFirstFrame.clear()
+        cellTokens.clear()
+        cellSurfaceFallbackUsed.clear()
+        cellIsTexture.clear()
         cellResolutions.clear()
     }
 
@@ -225,6 +235,11 @@ class MultiViewFragment : Fragment() {
         playerViews.clear()
         cellViews.clear()
         titleViews.clear()
+        statusViews.clear()
+        cellFirstFrame.clear()
+        cellTokens.clear()
+        cellSurfaceFallbackUsed.clear()
+        cellIsTexture.clear()
         cellResolutions.clear()
 
         val rows = if (st.count == 4) 2 else 1
@@ -266,8 +281,24 @@ class MultiViewFragment : Fragment() {
                         Gravity.BOTTOM or Gravity.START
                     )
                 }
+                // Big centre status: a black cell must say what it is
+                // doing (loading which line / switching / failed), never
+                // sit silent. Hidden on first rendered frame.
+                val status = TextView(requireContext()).apply {
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(0xAA000000.toInt())
+                    textSize = 20f
+                    gravity = Gravity.CENTER
+                    setPadding(24, 16, 24, 16)
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+                    )
+                    visibility = View.GONE
+                }
                 frame.addView(playerView)
                 frame.addView(title)
+                frame.addView(status)
                 frame.setOnClickListener { onCellTap(index) }
                 frame.setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus) select(index)
@@ -276,6 +307,11 @@ class MultiViewFragment : Fragment() {
                 cellViews.add(frame)
                 playerViews.add(playerView)
                 titleViews.add(title)
+                statusViews.add(status)
+                cellFirstFrame.add(false)
+                cellTokens.add(0)
+                cellSurfaceFallbackUsed.add(false)
+                cellIsTexture.add(true)
                 cellResolutions.add("")
                 // Players are created lazily in playCell: empty cells must
                 // not hold decoder/memory budget on a 2GB box.
@@ -345,6 +381,11 @@ class MultiViewFragment : Fragment() {
             .build()
         player.playWhenReady = true
         player.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (cell < cellFirstFrame.size) cellFirstFrame[cell] = true
+                statusViews.getOrNull(cell)?.visibility = View.GONE
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 val label = VideoQuality.label(videoSize.width, videoSize.height)
                 if (cell < cellResolutions.size) cellResolutions[cell] = label
@@ -366,6 +407,8 @@ class MultiViewFragment : Fragment() {
                 ) {
                     cellAttempts[cell] = cellAttempts[cell] + 1
                     val next = cellLines[cell] + 1
+                    showStatus(cell, MultiView.switchingText(
+                        "画面 ${videoSize.width}x${videoSize.height} 太大", next, lineCount))
                     val channelAtPost = s2.channels.getOrElse(cell) { -1 }
                     titleViews.getOrNull(cell)?.post {
                         if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
@@ -377,27 +420,7 @@ class MultiViewFragment : Fragment() {
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "cell $cell error ${error.errorCodeName}")
-                val s2 = state
-                val lineCount = s2?.let {
-                    viewModel.listModel.getOrNull(it.channels.getOrElse(cell) { -1 })
-                        ?.tv?.uris?.size
-                } ?: 0
-                val next = MultiView.nextLineAfterError(
-                    cellLines.getOrElse(cell) { 0 }, lineCount,
-                    cellAttempts.getOrElse(cell) { 0 }
-                )
-                if (next >= 0 && active) {
-                    cellAttempts[cell] = cellAttempts[cell] + 1
-                    val channelAtPost = s2?.channels?.getOrElse(cell) { -1 } ?: -1
-                    titleViews.getOrNull(cell)?.post {
-                        if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
-                            playCellLine(cell, next)
-                        }
-                    }
-                } else {
-                    titleViews.getOrNull(cell)?.text =
-                        "${channelTitle(cell)}（播放失败，OK选台）"
-                }
+                failover(cell, "线路 ${cellLines.getOrElse(cell) { 0 } + 1} 出错（${error.errorCodeName}）")
             }
         })
         playerViews.getOrNull(cell)?.player = player
@@ -418,11 +441,13 @@ class MultiViewFragment : Fragment() {
                 runCatching { it.stop() }
                 runCatching { it.clearMediaItems() }
             }
-            titleViews.getOrNull(cell)?.text = "点选频道"
+            titleViews.getOrNull(cell)?.text = "未选频道"
+            showStatus(cell, "点选频道\nOK 打开频道列表")
             return
         }
         val lineCount = viewModel.listModel.getOrNull(st.channels[cell])?.tv?.uris?.size ?: 0
         cellAttempts[cell] = 0
+        if (cell < cellSurfaceFallbackUsed.size) cellSurfaceFallbackUsed[cell] = false
         playCellLine(cell, MultiView.startLine(st.count, isLowEnd(), lineCount))
     }
 
@@ -433,7 +458,22 @@ class MultiViewFragment : Fragment() {
         cellLines[cell] = line
         val player = players.getOrNull(cell) ?: createPlayer(cell)
         if (cell < cellResolutions.size) cellResolutions[cell] = ""
+        if (cell < cellFirstFrame.size) cellFirstFrame[cell] = false
+        val token = (cellTokens.getOrElse(cell) { 0 }) + 1
+        if (cell < cellTokens.size) cellTokens[cell] = token
         titleViews.getOrNull(cell)?.text = source.tv.title
+        showStatus(cell, MultiView.loadingText(source.tv.title, line, source.tv.uris.size))
+        // Watchdog: dead backup lines often hang in BUFFERING with no
+        // error callback, and a starved decoder can report a video size
+        // yet render nothing. No first frame in time = switch line.
+        statusViews.getOrNull(cell)?.postDelayed({
+            if (active && cellTokens.getOrElse(cell) { -1 } == token &&
+                cellFirstFrame.getOrElse(cell) { true } == false &&
+                state?.isEmpty(cell) == false
+            ) {
+                failover(cell, "线路 ${line + 1} ${MultiView.firstFrameTimeoutMs() / 1000} 秒无画面")
+            }
+        }, MultiView.firstFrameTimeoutMs())
         // Clone the model so multi-view playback never disturbs the main
         // player's ready/errInfo observers or catchup state. setReady()
         // on the clone applies tv.videoIndex (the chosen line); it has no
@@ -443,7 +483,7 @@ class MultiViewFragment : Fragment() {
         try {
             val mediaItem = model.getMediaItem()
             if (mediaItem == null) {
-                titleViews.getOrNull(cell)?.text = "${source.tv.title}（无播放地址）"
+                showStatus(cell, MultiView.failedText(source.tv.title))
                 return
             }
             val mediaSource = model.getMediaSource()
@@ -454,8 +494,80 @@ class MultiViewFragment : Fragment() {
             player.play()
         } catch (e: Exception) {
             Log.e(TAG, "cell $cell play failed", e)
-            titleViews.getOrNull(cell)?.text = "${source.tv.title}（播放失败）"
+            failover(cell, "线路 ${line + 1} 启动失败（${e.javaClass.simpleName}）")
         }
+    }
+
+    private fun showStatus(cell: Int, text: String) {
+        statusViews.getOrNull(cell)?.apply {
+            this.text = text
+            visibility = View.VISIBLE
+            bringToFront()
+        }
+    }
+
+    /** Switch to the next untried line; when every line failed, swap the
+     * cell's surface type once (TextureView <-> SurfaceView: some Amlogic
+     * decoders render black into one of them) and retry from line 0;
+     * only then show the failure. Every step is written in the cell. */
+    private fun failover(cell: Int, reason: String) {
+        if (!active) return
+        val st = state ?: return
+        if (st.isEmpty(cell)) return
+        val channelAtPost = st.channels.getOrElse(cell) { -1 }
+        val lineCount = viewModel.listModel.getOrNull(channelAtPost)?.tv?.uris?.size ?: 0
+        val next = MultiView.nextLineAfterError(
+            cellLines.getOrElse(cell) { 0 }, lineCount,
+            cellAttempts.getOrElse(cell) { 0 }
+        )
+        Log.w(TAG, "cell $cell failover: $reason -> line ${next + 1}/$lineCount")
+        when {
+            next >= 0 -> {
+                cellAttempts[cell] = cellAttempts[cell] + 1
+                showStatus(cell, MultiView.switchingText(reason, next, lineCount))
+                statusViews.getOrNull(cell)?.postDelayed({
+                    if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
+                        playCellLine(cell, next)
+                    }
+                }, 300)
+            }
+            cellSurfaceFallbackUsed.getOrElse(cell) { true } == false -> {
+                cellSurfaceFallbackUsed[cell] = true
+                cellAttempts[cell] = 0
+                showStatus(cell, "$reason\n换显示方式重试…")
+                statusViews.getOrNull(cell)?.postDelayed({
+                    if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
+                        swapSurface(cell)
+                        playCellLine(cell, 0)
+                    }
+                }, 300)
+            }
+            else -> showStatus(cell, MultiView.failedText(channelTitle(cell)))
+        }
+    }
+
+    private fun swapSurface(cell: Int) {
+        val frame = cellViews.getOrNull(cell) ?: return
+        val old = playerViews.getOrNull(cell) ?: return
+        val player = players.getOrNull(cell)
+        val toTexture = cellIsTexture.getOrElse(cell) { true } == false
+        runCatching { old.player = null }
+        frame.removeView(old)
+        val layoutId = if (toTexture) R.layout.multi_cell_player
+            else R.layout.multi_cell_player_surface
+        val fresh = (LayoutInflater.from(requireContext())
+            .inflate(layoutId, frame, false) as PlayerView).apply {
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        frame.addView(fresh, 0)
+        playerViews[cell] = fresh
+        if (cell < cellIsTexture.size) cellIsTexture[cell] = toTexture
+        fresh.player = player
+        titleViews.getOrNull(cell)?.bringToFront()
+        statusViews.getOrNull(cell)?.bringToFront()
     }
 
     private fun applySelection() {

@@ -148,14 +148,34 @@ object MultiView {
     ): Boolean = height > degradeHeightLimit(count, lowEnd) &&
         lineIndex + 1 < lineCount && attempts < 2
 
-    /** Next line to try after a decode/playback error; -1 = give up.
-     * Wraps to line 0 once when degradation started on a backup line. */
+    /** Lines in try order starting at [start]: start, start+1, ..., wrap. */
+    fun lineOrder(start: Int, lineCount: Int): List<Int> =
+        if (lineCount <= 0) emptyList()
+        else (0 until lineCount).map { (start.coerceIn(0, lineCount - 1) + it) % lineCount }
+
+    /** Next line to try after an error / no-first-frame timeout; -1 = all
+     * lines tried. [attempts] = switches already made, so every line gets
+     * exactly one try: starting on backup line 1 of 3 goes 1 -> 2 -> 0.
+     * (1049 capped switches at 2, so with 3 lines the HD line 0 was never
+     * reached when both backups were dead.) */
     fun nextLineAfterError(lineIndex: Int, lineCount: Int, attempts: Int): Int = when {
-        lineCount <= 1 || attempts >= 2 -> -1
-        lineIndex + 1 < lineCount -> lineIndex + 1
-        lineIndex > 0 -> 0
-        else -> -1
+        lineCount <= 1 || attempts + 1 >= lineCount -> -1
+        else -> (lineIndex + 1) % lineCount
     }
+
+    /** No rendered first frame within this long = line is dead/hung or the
+     * decoder produced no picture (black cell, no error callback). */
+    fun firstFrameTimeoutMs(): Long = 8_000L
+
+    // In-cell status text: a black cell must always say what it is doing.
+    fun loadingText(title: String, line: Int, lineCount: Int): String =
+        "正在加载\n$title\n线路 ${line + 1}/$lineCount"
+
+    fun switchingText(reason: String, nextLine: Int, lineCount: Int): String =
+        "$reason\n换线路 ${nextLine + 1}/$lineCount 重试…"
+
+    fun failedText(title: String): String =
+        "$title 播放失败\n所有线路都试过了\nOK 选台，频道+/- 换台"
 
     /** Stagger cell starts so decoders/network do not all init at once. */
     fun startDelayMs(cell: Int): Long = cell.coerceAtLeast(0) * 500L
