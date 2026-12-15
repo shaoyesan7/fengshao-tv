@@ -123,4 +123,12 @@ dependencies {
     implementation(libs.lifecycle.viewmodel)
 
     implementation(files("libs/lib-decoder-ffmpeg-release.aar"))
+
+    testImplementation("junit:junit:4.13.2")
+}
+
+// Gate: no APK unless unit tests pass (CI runs assembleDebug only,
+// so bind the test task here instead of editing the workflow).
+tasks.named("assembleDebug") {
+    dependsOn("testDebugUnitTest")
 }
