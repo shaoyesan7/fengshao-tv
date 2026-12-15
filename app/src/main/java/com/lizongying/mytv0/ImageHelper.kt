@@ -15,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 class ImageHelper(private val context: Context) {
     private val cacheDir = context.cacheDir
 
+    fun cacheRoot(): File = cacheDir
+
     private var dir: File = File(cacheDir, LOGO)
     private val files = ConcurrentHashMap<String, File>()
 
@@ -36,7 +38,17 @@ class ImageHelper(private val context: Context) {
 
                 HttpClient.okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext false
-                    response.bodyAlias()?.byteStream()?.copyTo(file.outputStream())
+                    val body = response.bodyAlias() ?: return@withContext false
+                    // Hard per-logo cap: a huge "logo" must not eat the budget.
+                    if (body.contentLength() > Subscriptions.LOGO_MAX_BYTES) {
+                        return@withContext false
+                    }
+                    file.parentFile?.mkdirs()
+                    body.byteStream().copyTo(file.outputStream())
+                    if (file.length() > Subscriptions.LOGO_MAX_BYTES) {
+                        file.delete()
+                        return@withContext false
+                    }
                     true
                 }
             } catch (e: Exception) {
@@ -53,9 +65,10 @@ class ImageHelper(private val context: Context) {
     ) {
         val file = files[key]
         if (file != null) {
-            Log.d(TAG, "image exists ${file.absolutePath}")
+            file.setLastModified(System.currentTimeMillis())
             return
         }
+        if (files.size >= Subscriptions.LOGO_MAX_COUNT) return
 
         if (urlList.isEmpty()) {
             return
@@ -65,7 +78,7 @@ class ImageHelper(private val context: Context) {
             val file = File(cacheDir, "$LOGO/$key")
             if (downloadImage(url, file)) {
                 files[file.name] = file
-                Log.d(TAG, "downloadImage success $url ${file.absolutePath}")
+                evictOverBudget()
                 break
             }
         }
@@ -79,7 +92,7 @@ class ImageHelper(private val context: Context) {
     ) {
         val file = files[key]
         if (file != null) {
-            Log.d(TAG, "image exists ${file.absolutePath}")
+            file.setLastModified(System.currentTimeMillis())
             Glide.with(context)
                 .load(file)
                 .fitCenter()
@@ -107,6 +120,21 @@ class ImageHelper(private val context: Context) {
         val dir = File(cacheDir, LOGO)
         if (dir.exists()) {
             dir.deleteRecursively()
+        }
+        dir.mkdirs()
+        files.clear()
+    }
+
+    /** LRU: keep logo cache within its byte/count budget, oldest first. */
+    fun evictOverBudget() {
+        val all = dir.listFiles()?.filter { it.isFile } ?: return
+        val plan = Subscriptions.evictionPlan(
+            all.map { Subscriptions.CacheFile(it.name, it.length(), it.lastModified()) },
+            Subscriptions.LOGO_CAP, Subscriptions.LOGO_MAX_COUNT
+        )
+        for (name in plan) {
+            File(dir, name).delete()
+            files.remove(name)
         }
     }
 

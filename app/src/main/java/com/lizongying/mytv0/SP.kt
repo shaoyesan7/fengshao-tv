@@ -60,6 +60,8 @@ object SP {
 
     private const val KEY_SOURCES = "sources"
 
+    private const val KEY_SUBSCRIPTIONS = "subscriptions"
+
     private const val KEY_SOFT_DECODE = "soft_decode"
 
     private const val KEY_MULTI_COUNT = "multi_count"
@@ -239,4 +241,38 @@ object SP {
     var sources: String?
         get() = sp.getString(KEY_SOURCES, DEFAULT_SOURCES)
         set(value) = sp.edit().putString(KEY_SOURCES, value).apply()
+
+    /**
+     * Multi-subscription list (JSON of Source). First read migrates the
+     * legacy single configUrl in as the first enabled subscription, so
+     * existing installs keep their source; the merged result is stored
+     * back so migration runs once.
+     */
+    var subscriptions: List<Source>
+        get() {
+            val raw = sp.getString(KEY_SUBSCRIPTIONS, "") ?: ""
+            val stored: List<Source> = if (raw.isBlank()) emptyList() else try {
+                gson.fromJson(raw, typeSourceList) ?: emptyList()
+            } catch (e: Exception) {
+                Log.e(TAG, "subscriptions parse", e)
+                emptyList()
+            }
+            val migrated = Subscriptions.migrate(stored, configUrl)
+            if (migrated != stored) {
+                sp.edit().putString(
+                    KEY_SUBSCRIPTIONS, gson.toJson(migrated, typeSourceList)
+                ).apply()
+            }
+            return migrated
+        }
+        set(value) {
+            val deduped = Subscriptions.migrate(value, null)
+            sp.edit().putString(
+                KEY_SUBSCRIPTIONS, gson.toJson(deduped, typeSourceList)
+            ).apply()
+            // Keep the legacy single-url field pointing at the first
+            // enabled subscription for any old code path / web page.
+            configUrl = deduped.firstOrNull { it.enabled }?.uri
+                ?: deduped.firstOrNull()?.uri ?: DEFAULT_CONFIG_URL
+        }
 }

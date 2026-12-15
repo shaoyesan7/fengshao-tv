@@ -61,10 +61,8 @@ class SourcesAdapter(
             }
 
             view.setOnClickListener { _ ->
-                it.setChecked(position)
-                // ui
-                check(position)
                 listener?.onItemClicked(position)
+                recyclerView.post { notifyDataSetChanged() }
             }
 
             view.setOnTouchListener(object : View.OnTouchListener {
@@ -124,7 +122,7 @@ class SourcesAdapter(
             }
 
             viewHolder.bindNum("%02d".format(position))
-            viewHolder.bindTitle(source.uri)
+            viewHolder.bindTitle((if (source.enabled) "开 " else "关 ") + source.uri)
         }
     }
 
@@ -156,16 +154,6 @@ class SourcesAdapter(
         }
     }
 
-    private fun check(position: Int) {
-        recyclerView.post {
-            for (i in 0 until getItemCount()) {
-                val changed = this.sources.setSourceChecked(i, i == position)
-                if (changed) {
-                    notifyItemChanged(i)
-                }
-            }
-        }
-    }
 
     fun removed(position: Int) {
         recyclerView.post {

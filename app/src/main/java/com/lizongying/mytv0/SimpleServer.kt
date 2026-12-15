@@ -49,6 +49,7 @@ class SimpleServer(private val context: Context, private val viewModel: MainView
             "/api/epg" -> handleEPG(session)
             "/api/default-channel" -> handleDefaultChannel(session)
             "/api/remove-source" -> handleRemoveSource(session)
+            "/api/toggle-source" -> handleToggleSource(session)
             else -> handleStaticContent()
         }
     }
@@ -67,17 +68,7 @@ class SimpleServer(private val context: Context, private val viewModel: MainView
                     .use { it.readText() }
             }
 
-            var history = mutableListOf<Source>()
-
-            if (!SP.sources.isNullOrEmpty()) {
-                try {
-                    val sources: List<Source> = gson.fromJson(SP.sources!!, typeSourceList)
-                    history = sources.toMutableList()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    SP.sources = SP.DEFAULT_SOURCES
-                }
-            }
+            val history = viewModel.sources.sourcesValue
 
             val respSettings = RespSettings(
                 channelUri = SP.configUrl ?: "",
@@ -269,7 +260,8 @@ class SimpleServer(private val context: Context, private val viewModel: MainView
                     val req = gson.fromJson(it, ReqSources::class.java)
                     Log.i(TAG, "req $req")
                     if (req.sourceId.isNotEmpty()) {
-                        val res = viewModel.sources.removeSource(req.sourceId)
+                        val res = viewModel.sources.sourcesValue.any { it.id == req.sourceId }
+                            if (res) viewModel.removeSubscription(req.sourceId)
                         if (res) {
                             Log.i(TAG, "remove source success ${req.sourceId}")
                         } else {
@@ -282,6 +274,28 @@ class SimpleServer(private val context: Context, private val viewModel: MainView
             }
         } catch (e: Exception) {
             Log.e(TAG, "handleRemoveSource", e)
+            return newFixedLengthResponse(
+                Response.Status.INTERNAL_ERROR,
+                MIME_PLAINTEXT,
+                e.message
+            )
+        }
+        return newFixedLengthResponse(Response.Status.OK, "text/plain", response)
+    }
+
+    private fun handleToggleSource(session: IHTTPSession): Response {
+        val response = ""
+        try {
+            readBody(session)?.let {
+                handler.post {
+                    val req = gson.fromJson(it, ReqSources::class.java)
+                    val pos = viewModel.sources.sourcesValue
+                        .indexOfFirst { s -> s.id == req.sourceId }
+                    if (pos >= 0) viewModel.toggleSubscription(pos)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "handleToggleSource", e)
             return newFixedLengthResponse(
                 Response.Status.INTERNAL_ERROR,
                 MIME_PLAINTEXT,

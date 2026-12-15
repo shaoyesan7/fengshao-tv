@@ -302,6 +302,19 @@ class SettingFragment : Fragment() {
 
         viewModel = ViewModelProvider(context)[MainViewModel::class.java]
 
+        fun refreshCacheUsage() {
+            binding.cacheUsage.text =
+                "缓存占用：${Subscriptions.formatBytes(viewModel.cacheUsageBytes())}" +
+                    " / 上限 ${Subscriptions.formatBytes(Subscriptions.TOTAL_CACHE_CAP)}" +
+                    "（订阅 ${viewModel.sources.size()} 个）"
+        }
+        refreshCacheUsage()
+        binding.clearCache.setOnClickListener {
+            viewModel.clearCache()
+            binding.cacheUsage.postDelayed({ refreshCacheUsage() }, 800)
+            mainActivity.settingActive()
+        }
+
         binding.switchDisplaySeconds.setOnCheckedChangeListener { _, isChecked ->
             viewModel.setDisplaySeconds(isChecked)
         }
@@ -309,8 +322,7 @@ class SettingFragment : Fragment() {
         binding.clear.setOnClickListener {
             SP.channelNum = SP.DEFAULT_CHANNEL_NUM
 
-            SP.sources = SP.DEFAULT_SOURCES
-            Log.i(TAG, "DEFAULT_SOURCES ${SP.DEFAULT_SOURCES}")
+            SP.subscriptions = emptyList()
             viewModel.sources.init()
 
             SP.channelReversal = SP.DEFAULT_CHANNEL_REVERSAL
@@ -326,7 +338,7 @@ class SettingFragment : Fragment() {
             SP.softDecode = SP.DEFAULT_SOFT_DECODE
 
             SP.configUrl = SP.DEFAULT_CONFIG_URL
-            Log.i(TAG, "config url: ${SP.configUrl}")
+            viewModel.clearCache()
             context.deleteFile(CACHE_FILE_NAME)
             viewModel.reset(context)
             confirmConfig()
@@ -416,6 +428,12 @@ class SettingFragment : Fragment() {
         super.onHiddenChanged(hidden)
         if (_binding != null && !hidden) {
             binding.remoteSettings.requestFocus()
+            if (::viewModel.isInitialized) {
+                binding.cacheUsage.text =
+                    "缓存占用：${Subscriptions.formatBytes(viewModel.cacheUsageBytes())}" +
+                        " / 上限 ${Subscriptions.formatBytes(Subscriptions.TOTAL_CACHE_CAP)}" +
+                        "（订阅 ${viewModel.sources.size()} 个）"
+            }
         }
     }
 

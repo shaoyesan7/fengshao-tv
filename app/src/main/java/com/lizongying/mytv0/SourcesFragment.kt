@@ -1,7 +1,6 @@
 package com.lizongying.mytv0
 
 import MainViewModel
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -96,14 +95,11 @@ class SourcesFragment : DialogFragment(), SourcesAdapter.ItemListener {
     }
 
     override fun onItemClicked(position: Int, tag: String) {
-        viewModel.sources.getSource(position)?.let {
-            val uri = Uri.parse(it.uri)
-            handler.post {
-                viewModel.importFromUri(uri)
-            }
-        }
-
-        handler.postDelayed(hideFragment, 0)
+        // Click toggles the subscription on/off; enabled ones merge
+        // into one channel table. Add/remove via the web config page.
+        viewModel.toggleSubscription(position)
+        handler.removeCallbacks(hideFragment)
+        handler.postDelayed(hideFragment, delayHideFragment)
     }
 
     override fun onKey(keyCode: Int, tag: String): Boolean {

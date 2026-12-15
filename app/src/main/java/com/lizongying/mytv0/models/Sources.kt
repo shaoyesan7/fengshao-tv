@@ -4,10 +4,14 @@ import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import com.lizongying.mytv0.SP
-import com.lizongying.mytv0.data.Global.gson
-import com.lizongying.mytv0.data.Global.typeSourceList
 import com.lizongying.mytv0.data.Source
 
+/**
+ * Subscription list backing store (multi-subscription). Persisted via
+ * SP.subscriptions; the legacy single configUrl is migrated in as the
+ * first enabled entry by SP. `checked` mirrors `enabled` for the
+ * existing list UI (tick = this subscription is on).
+ */
 class Sources {
     var version = 0
 
@@ -26,7 +30,7 @@ class Sources {
     private val _sources = MutableLiveData<List<Source>>()
     val sources: LiveData<List<Source>>
         get() = _sources
-    private val sourcesValue: List<Source>
+    val sourcesValue: List<Source>
         get() = _sources.value ?: emptyList()
 
     private val _checked = MutableLiveData<Int>()
@@ -39,94 +43,80 @@ class Sources {
         _checked.value = position
     }
 
-    fun setSourceChecked(position: Int, checked: Boolean): Boolean {
-        val checkedBefore = getSource(position)?.checked
-        if (checkedBefore == checked) {
+    private fun persist() {
+        SP.subscriptions = sourcesValue
+        _changed.value = version
+        version++
+    }
+
+    private fun syncChecked() {
+        sourcesValue.forEach { it.checked = it.enabled }
+    }
+
+    fun addSource(source: Source): Boolean {
+        val uri = source.uri.trim()
+        if (uri.isEmpty()) return false
+        if (sourcesValue.any { it.uri.trim() == uri }) {
+            // Already subscribed: just make sure it is enabled.
+            val idx = sourcesValue.indexOfFirst { it.uri.trim() == uri }
+            if (!sourcesValue[idx].enabled) setEnabled(idx, true)
             return false
-        } else {
-            getSource(position)?.checked = checked
-//            if (checked) {
-//                Log.i(TAG, "setChecked $position")
-//                setChecked(position)
-//            }
-//
-//            SP.sources = gson.toJson(sources, type) ?: ""
-            return true
         }
-    }
-
-    private fun setSources(sources: List<Source>) {
-        _sources.value = sources
-        SP.sources = gson.toJson(sources, typeSourceList) ?: ""
-    }
-
-    fun addSource(source: Source) {
-        val index = sourcesValue.indexOfFirst { it.uri == source.uri }
-        if (index == -1) {
-            setSourceChecked(checkedValue, false)
-
-            _sources.value = sourcesValue.toMutableList().apply {
-                add(0, source)
-            }
-
-            _checked.value = 0
-            setSourceChecked(checkedValue, true)
-            SP.sources = gson.toJson(sourcesValue, typeSourceList) ?: ""
-
-            _changed.value = version
-            version++
-        }
+        _sources.value = sourcesValue + source.copy(uri = uri, enabled = true)
+        syncChecked()
+        persist()
+        _added.value = Pair(sourcesValue.lastIndex, version)
+        return true
     }
 
     fun removeSource(id: String): Boolean {
-        if (sourcesValue.isEmpty()) {
-            Log.i(TAG, "sources is empty")
+        val index = sourcesValue.indexOfFirst { it.id == id }
+        if (index == -1) {
+            Log.i(TAG, "sourceId is not exists")
             return false
         }
-
-        val index = sourcesValue.indexOfFirst { it.id == id }
-        if (index != -1) {
-            _sources.value = sourcesValue.toMutableList().apply {
-                removeAt(index)
-            }
-            SP.sources = gson.toJson(sourcesValue, typeSourceList) ?: ""
-
-            _removed.value = Pair(index, version)
-            version++
-            return true
-        }
-
-        Log.i(TAG, "sourceId is not exists")
-        return false
+        _sources.value = sourcesValue.toMutableList().apply { removeAt(index) }
+        persist()
+        _removed.value = Pair(index, version)
+        return true
     }
 
-    fun getSource(idx: Int): Source? {
-        if (idx < 0 || idx >= size()) {
-            return null
-        }
-
-        return sourcesValue[idx]
+    fun removeAt(position: Int): Boolean {
+        val id = getSource(position)?.id ?: return false
+        return removeSource(id)
     }
+
+    /** Toggle one subscription on/off; returns the new state or null. */
+    fun toggleEnabled(position: Int): Boolean? {
+        val source = getSource(position) ?: return null
+        return setEnabled(position, !source.enabled)
+    }
+
+    fun setEnabled(position: Int, enabled: Boolean): Boolean {
+        val source = getSource(position) ?: return false
+        if (source.enabled == enabled) return enabled
+        _sources.value = sourcesValue.mapIndexed { i, s ->
+            if (i == position) s.copy(enabled = enabled) else s
+        }
+        syncChecked()
+        persist()
+        return enabled
+    }
+
+    fun setSourceChecked(position: Int, checked: Boolean): Boolean {
+        val before = getSource(position)?.checked
+        if (before == checked) return false
+        getSource(position)?.checked = checked
+        return true
+    }
+
+    fun getSource(idx: Int): Source? =
+        if (idx < 0 || idx >= size()) null else sourcesValue[idx]
 
     fun init() {
-        if (!SP.sources.isNullOrEmpty()) {
-            try {
-                val sources: List<Source> = gson.fromJson(SP.sources!!, typeSourceList)
-                setSources(sources.map { it.apply { checked = false } })
-            } catch (e: Exception) {
-                e.printStackTrace()
-                SP.sources = SP.DEFAULT_SOURCES
-            }
-        }
-
-        if (size() > 0) {
-            _checked.value = sourcesValue.indexOfFirst { it.uri == SP.configUrl }
-
-            if (checkedValue > -1) {
-                setSourceChecked(checkedValue, true)
-            }
-        }
-
+        _sources.value = SP.subscriptions
+        syncChecked()
+        _checked.value = sourcesValue.indexOfFirst { it.enabled }
         _changed.value = version
         version++
     }
@@ -135,9 +125,7 @@ class Sources {
         init()
     }
 
-    fun size(): Int {
-        return sourcesValue.size
-    }
+    fun size(): Int = sourcesValue.size
 
     companion object {
         const val TAG = "Sources"

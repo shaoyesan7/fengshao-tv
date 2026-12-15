@@ -12,6 +12,7 @@ import com.lizongying.mytv0.ImageHelper
 import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.M3uParser
 import com.lizongying.mytv0.PlayingChannel
+import com.lizongying.mytv0.Subscriptions
 import com.lizongying.mytv0.MyTVApplication
 import com.lizongying.mytv0.R
 import com.lizongying.mytv0.SP
@@ -37,6 +38,9 @@ import java.util.zip.GZIPInputStream
 import com.lizongying.mytv0.showToast
 import io.github.lizongying.Gua
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -54,7 +58,8 @@ class MainViewModel : ViewModel() {
     private var initialized = false
 
     private lateinit var cacheEPG: File
-    private var epgUrl = SP.epg
+    // EPG urls carried by the enabled playlists' headers (x-tvg-url).
+    private var playlistEpgUrls: List<String> = emptyList()
 
     private lateinit var imageHelper: ImageHelper
 
@@ -75,9 +80,27 @@ class MainViewModel : ViewModel() {
 
     private var epgJob: kotlinx.coroutines.Job? = null
     private var lastEpgSuccessMs = 0L
+    private var lastEpgCandidates: List<String> = emptyList()
 
-    private fun epgCandidates(): List<String> =
-        AutoRefresh.epgCandidates(SP.epg, epgUrl, SP.DEFAULT_EPG)
+    /**
+     * All EPG feeds to merge: user-set EPG (comma-separated allowed),
+     * per-subscription EPG, playlist-header EPG. The untouched built-in
+     * default is only a fallback when nothing else exists. Every feed
+     * is fetched and merged into ONE stored guide (see Subscriptions),
+     * so adding feeds does not multiply cache size.
+     */
+    private fun epgCandidates(): List<String> {
+        val user = if (SP.epg.isNullOrBlank() || SP.epg == SP.DEFAULT_EPG) {
+            emptyList()
+        } else {
+            Subscriptions.splitUrls(SP.epg)
+        }
+        val fromSubs = Subscriptions.subscriptionEpgUrls(sources.sourcesValue)
+        val all = (user + fromSubs + playlistEpgUrls).distinct()
+        return all.ifEmpty {
+            listOf(Subscriptions.splitUrls(SP.DEFAULT_EPG).first())
+        }
+    }
 
     /**
      * Refresh the guide in the background. Cached guide is shown first
@@ -91,7 +114,8 @@ class MainViewModel : ViewModel() {
         if (epgJob?.isActive == true) return
         val candidates = epgCandidates()
         if (candidates.isEmpty()) return
-        if (!force && !AutoRefresh.shouldFetchEpg(
+        if (!force && candidates == lastEpgCandidates &&
+            !AutoRefresh.shouldFetchEpg(
                 System.currentTimeMillis(), lastEpgSuccessMs, EPG_MIN_INTERVAL_MS
             )
         ) {
@@ -103,11 +127,34 @@ class MainViewModel : ViewModel() {
             return
         }
         epgJob = viewModelScope.launch {
-            for (url in candidates) {
-                if (updateEPG(url)) {
-                    lastEpgSuccessMs = System.currentTimeMillis()
-                    break
+            // Fetch every feed in parallel; one dead feed must not
+            // block the rest. Results merge into a single guide.
+            val parsed = coroutineScope {
+                candidates.map { url ->
+                    async(Dispatchers.IO) { fetchEpg(url) }
+                }.awaitAll().filterNotNull()
+            }
+            if (parsed.isEmpty()) {
+                Log.e(TAG, "all EPG feeds failed, keeping cached guide")
+                return@launch
+            }
+            val nowSec = System.currentTimeMillis() / 1000
+            val mergedProgrammes = Subscriptions.trimEpgToBudget(
+                Subscriptions.mergeEpg(parsed.map { it.programmes }, nowSec),
+                nowSec,
+            )
+            val channelNames = mutableMapOf<String, MutableList<String>>()
+            for (data in parsed) {
+                for (ch in data.channels) {
+                    val names = channelNames.getOrPut(ch.id) { mutableListOf() }
+                    for (n in ch.displayNames) if (n !in names) names.add(n)
                 }
+            }
+            val channels = (channelNames.keys + mergedProgrammes.keys).distinct()
+                .map { id -> EpgMatcher.Channel(id, channelNames[id] ?: emptyList()) }
+            if (applyEpg(channels, mergedProgrammes)) {
+                lastEpgSuccessMs = System.currentTimeMillis()
+                lastEpgCandidates = candidates
             }
         }
     }
@@ -118,19 +165,178 @@ class MainViewModel : ViewModel() {
      * guide are already on screen; failures keep them untouched.
      */
     fun updateConfig() {
-        val plan = AutoRefresh.plan(SP.configAutoLoad, SP.configUrl, epgCandidates())
-        Log.i(TAG, "startup refresh plan: $plan")
-        if (plan.refreshSubscription) {
-            val url = SP.configUrl!!
-            viewModelScope.launch {
-                Log.i(TAG, "update config url: $url")
-                importFromUrl(url, silent = true)
-                // Re-apply / fetch guide onto the (possibly rebuilt) models.
-                updateEPG()
-            }
-        } else if (plan.refreshEpg) {
+        val enabled = Subscriptions.enabledUrls(sources.sourcesValue)
+        Log.i(TAG, "startup refresh: ${enabled.size} subscriptions, autoLoad=${SP.configAutoLoad}")
+        if (SP.configAutoLoad && enabled.isNotEmpty()) {
+            refreshSubscriptions(silent = true)
+        } else {
             updateEPG()
         }
+    }
+
+    /**
+     * Download every enabled subscription in parallel, merge into one
+     * channel table (same group+name collapses to one channel with
+     * extra lines) and cache only the merged result. A subscription
+     * that fails is skipped; if all fail the cached table stays.
+     */
+    fun refreshSubscriptions(silent: Boolean = false) {
+        val subs = sources.sourcesValue.filter { it.enabled && it.uri.startsWith("http") }
+        if (subs.isEmpty()) {
+            updateEPG()
+            return
+        }
+        viewModelScope.launch {
+            val results = coroutineScope {
+                subs.map { sub ->
+                    async(Dispatchers.IO) {
+                        val body = fetchText(sub.uri)
+                        if (body == null || !AutoRefresh.looksLikePlaylist(body)) {
+                            Log.e(TAG, "subscription failed: ${sub.uri}")
+                            null
+                        } else {
+                            parseChannels(body)
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (results.isEmpty()) {
+                Log.e(TAG, "all subscriptions failed, keeping cached channels")
+                if (!silent) R.string.channel_request_error.showToast()
+                updateEPG()
+                return@launch
+            }
+            val merged = Subscriptions.mergeChannels(results.map { it.first })
+            playlistEpgUrls = results.mapNotNull { it.second }
+                .flatMap { Subscriptions.splitUrls(it) }.distinct()
+            withContext(Dispatchers.Main) {
+                if (applyChannels(merged)) {
+                    writeChannelsCache(gson.toJson(merged, typeTvList))
+                    if (!silent) {
+                        _channelsOk.value = true
+                        R.string.channel_import_success.showToast()
+                    }
+                }
+            }
+            updateEPG()
+        }
+    }
+
+    /** Add (or re-enable) a subscription and refresh the merged table. */
+    fun addSubscription(uri: String, id: String = "", epg: String = "") {
+        sources.addSource(Source(id = id.ifEmpty { null }, uri = uri, epg = epg))
+        refreshSubscriptions()
+    }
+
+    fun removeSubscription(id: String) {
+        if (sources.removeSource(id)) refreshSubscriptions()
+    }
+
+    fun toggleSubscription(position: Int) {
+        if (sources.toggleEnabled(position) != null) {
+            refreshSubscriptions(silent = true)
+        }
+    }
+
+    private suspend fun fetchText(url: String): String? {
+        for (a in getUrls(url)) {
+            try {
+                val request = okhttp3.Request.Builder().url(a).build()
+                val response = HttpClient.okHttpClient.newCall(request).execute()
+                if (response.isSuccessful) {
+                    val body = response.bodyAlias()?.string()
+                    if (!body.isNullOrEmpty()) return body
+                } else {
+                    Log.e(TAG, "fetch $a ${response.codeAlias()}")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "fetch $a error")
+            }
+        }
+        return null
+    }
+
+    // ---- cache budget ----
+
+    /** Total on-disk cache: channel table + guide + logos + Glide. */
+    fun cacheUsageBytes(): Long {
+        var total = 0L
+        if (::appDirectory.isInitialized) {
+            total += File(appDirectory, CACHE_FILE_NAME).length()
+            total += File(appDirectory, CACHE_EPG).length()
+        }
+        total += dirSize(File(imageHelper.cacheRoot(), ImageHelper.LOGO))
+        total += dirSize(File(imageHelper.cacheRoot(), GLIDE_CACHE_DIR))
+        return total
+    }
+
+    private fun dirSize(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    /** One-click clear: logos + guide + Glide cache. Subscriptions and
+     *  the channel table stay, so TV keeps working; guide refetches. */
+    fun clearCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            imageHelper.clearImage()
+            File(imageHelper.cacheRoot(), GLIDE_CACHE_DIR).deleteRecursively()
+            if (::cacheEPG.isInitialized) cacheEPG.writeText("")
+            lastEpgSuccessMs = 0L
+            withContext(Dispatchers.Main) { updateEPG(force = true) }
+        }
+    }
+
+    /**
+     * Hard cap enforcement (50MB total): logos LRU-evicted to their
+     * 10MB/count budget, Glide cache trimmed to whatever room is left.
+     * Channel table and guide are capped at write time.
+     */
+    fun enforceCacheBudget() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                evictDir(
+                    File(imageHelper.cacheRoot(), ImageHelper.LOGO),
+                    Subscriptions.LOGO_CAP, Subscriptions.LOGO_MAX_COUNT
+                )
+                val fixed = cacheUsageBytes() -
+                    dirSize(File(imageHelper.cacheRoot(), GLIDE_CACHE_DIR))
+                val glideCap = (Subscriptions.TOTAL_CACHE_CAP - fixed)
+                    .coerceAtLeast(0)
+                evictDir(File(imageHelper.cacheRoot(), GLIDE_CACHE_DIR), glideCap)
+                Log.i(TAG, "cache usage ${cacheUsageBytes()} / ${Subscriptions.TOTAL_CACHE_CAP}")
+            } catch (e: Exception) {
+                Log.e(TAG, "enforceCacheBudget", e)
+            }
+        }
+    }
+
+    private fun evictDir(dir: File, capBytes: Long, maxCount: Int = Int.MAX_VALUE) {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val plan = Subscriptions.evictionPlan(
+            files.map { Subscriptions.CacheFile(it.name, it.length(), it.lastModified()) },
+            capBytes, maxCount
+        )
+        for (name in plan) File(dir, name).delete()
+        if (plan.isNotEmpty()) Log.i(TAG, "evicted ${plan.size} files from ${dir.name}")
+    }
+
+    private fun writeChannelsCache(json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val stored = if (bytes.size <= Subscriptions.CHANNELS_CAP) {
+            json
+        } else {
+            // Over budget: keep channels but drop extra lines until it fits.
+            var list = Subscriptions.mergeChannels(listOf(listModel.map { it.tv }))
+            var out = gson.toJson(list, typeTvList)
+            while (out.toByteArray(Charsets.UTF_8).size > Subscriptions.CHANNELS_CAP
+                && list.isNotEmpty()
+            ) {
+                list = list.dropLast(list.size / 10 + 1)
+                out = gson.toJson(list, typeTvList)
+            }
+            out
+        }
+        cacheFile?.writeText(stored)
+        cacheChannels = stored
     }
 
     private fun getCache(): String {
@@ -192,6 +398,7 @@ class MainViewModel : ViewModel() {
             // background on every startup, whatever the subscription
             // auto-load switch says. Failure keeps the cache.
             updateEPG()
+            enforceCacheBudget()
         }
 
         initialized = true
@@ -205,7 +412,7 @@ class MainViewModel : ViewModel() {
             return
         }
 
-        for (tvModel in listModel) {
+        for (tvModel in listModel.take(Subscriptions.LOGO_MAX_COUNT)) {
             var name = tvModel.tv.name
             if (name.isEmpty()) {
                 name = tvModel.tv.title
@@ -226,59 +433,82 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    suspend fun readEPG(input: InputStream): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val buffered = BufferedInputStream(input)
-            buffered.mark(2)
-            val magic = ByteArray(2)
-            val n = buffered.read(magic)
-            buffered.reset()
-            val stream =
-                if (n == 2 && magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte()) {
-                    GZIPInputStream(buffered)
-                } else {
-                    buffered
+    /** Download + parse one EPG feed (gzip aware). Null on any failure. */
+    private suspend fun fetchEpg(url: String): EPGXmlParser.EpgData? {
+        for (a in getUrls(url)) {
+            try {
+                val request = okhttp3.Request.Builder().url(a).build()
+                val response = HttpClient.okHttpClient.newCall(request).execute()
+                if (!response.isSuccessful) {
+                    Log.e(TAG, "EPG $a ${response.codeAlias()}")
+                    continue
                 }
-            val res = EPGXmlParser().parse(stream)
+                val body = response.bodyAlias() ?: continue
+                val parsed = withContext(Dispatchers.IO) {
+                    val buffered = BufferedInputStream(body.byteStream())
+                    buffered.mark(2)
+                    val magic = ByteArray(2)
+                    val n = buffered.read(magic)
+                    buffered.reset()
+                    val stream =
+                        if (n == 2 && magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte()) {
+                            GZIPInputStream(buffered)
+                        } else {
+                            buffered
+                        }
+                    EPGXmlParser().parse(stream)
+                }
+                if (parsed.programmes.isNotEmpty()) return parsed
+            } catch (e: Exception) {
+                Log.e(TAG, "EPG $a error")
+            }
+        }
+        return null
+    }
 
-            // Match on IO with a prebuilt index. 1013 ran this loop on
-            // Dispatchers.Main with per-channel re-normalization of all
-            // EPG keys: guide never appeared + ANR. Only setEpg (LiveData)
-            // touches Main, batched at the end.
-            val index = EpgMatcher.Index(res.channels)
-            // Cache v2: programmes stored once per EPG channel id plus a
-            // tv-key -> channel-id map. The old format duplicated the full
-            // programme list under both tvg-id and name keys (tens of MB
-            // JSON written/read on the UI path).
-            val programmes = mutableMapOf<String, List<EPG>>()
+    /**
+     * Match a merged guide onto channels (IO, prebuilt index; Main only
+     * applies) and store ONE merged cache file within the EPG budget.
+     * Empty match never poisons the cache / wipes a working guide.
+     */
+    private suspend fun applyEpg(
+        channels: List<EpgMatcher.Channel>,
+        programmes: Map<String, List<EPG>>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val index = EpgMatcher.Index(channels)
+            val kept = mutableMapOf<String, List<EPG>>()
             val keyMap = mutableMapOf<String, String>()
             val assignments = mutableListOf<Pair<TVModel, List<EPG>>>()
             for (m in listModel) {
                 val channelId = index.match(m.tv.tvgId, m.tv.name, m.tv.title)
                     ?: continue
-                val epg = res.programmes[channelId] ?: continue
+                val epg = programmes[channelId] ?: continue
                 if (epg.isEmpty()) continue
                 assignments.add(m to epg)
-                programmes[channelId] = epg
+                kept[channelId] = epg
                 if (m.tv.tvgId.isNotEmpty()) keyMap[m.tv.tvgId.lowercase()] = channelId
                 val name = m.tv.name.ifEmpty { m.tv.title }.lowercase()
                 if (name.isNotEmpty()) keyMap[name] = channelId
             }
-            Log.i(TAG, "readEPG matched ${assignments.size}/${listModel.size}")
+            Log.i(TAG, "applyEpg matched ${assignments.size}/${listModel.size}")
             if (assignments.isEmpty()) {
-                // Never poison the cache / wipe a working guide with an
-                // empty result (bad download, format change, ...).
-                Log.e(TAG, "readEPG matched nothing, keeping old guide/cache")
+                Log.e(TAG, "applyEpg matched nothing, keeping old guide/cache")
                 return@withContext false
             }
             withContext(Dispatchers.Main) {
                 for ((m, epg) in assignments) m.setEpg(epg)
             }
-            cacheEPG.writeText(gson.toJson(mapOf("v" to 2, "programmes" to programmes, "map" to keyMap)))
-            Log.i(TAG, "readEPG success")
+            // Only channels actually matched are stored, budget-trimmed.
+            val nowSec = System.currentTimeMillis() / 1000
+            val trimmed = Subscriptions.trimEpgToBudget(kept, nowSec)
+            cacheEPG.writeText(
+                gson.toJson(mapOf("v" to 2, "programmes" to trimmed, "map" to keyMap))
+            )
+            enforceCacheBudget()
             true
         } catch (e: Exception) {
-            Log.e(TAG, "readEPG", e)
+            Log.e(TAG, "applyEpg", e)
             false
         }
     }
@@ -304,16 +534,21 @@ class MainViewModel : ViewModel() {
                 gson.fromJson(str, typeEPGMap)
             }
             if (res.isEmpty()) return@withContext false
+            val nowSec = System.currentTimeMillis() / 1000
+            val clipped = res.mapValues { (_, list) ->
+                Subscriptions.clipWindow(list, nowSec)
+            }.filterValues { it.isNotEmpty() }
+            if (clipped.isEmpty()) return@withContext false
 
             // Same indexed matching on IO; Main only applies results.
             val index = EpgMatcher.Index(
-                res.keys.map { EpgMatcher.Channel(it, listOf(it)) }
+                clipped.keys.map { EpgMatcher.Channel(it, listOf(it)) }
             )
             val assignments = mutableListOf<Pair<TVModel, List<EPG>>>()
             for (m in listModel) {
                 val key = index.match(m.tv.tvgId, m.tv.name, m.tv.title)
                     ?: continue
-                res[key]?.takeIf { it.isNotEmpty() }
+                clipped[key]?.takeIf { it.isNotEmpty() }
                     ?.let { assignments.add(m to it) }
             }
             Log.i(TAG, "readEPG cache matched ${assignments.size}/${listModel.size}")
@@ -328,90 +563,13 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    private suspend fun updateEPG(url: String): Boolean {
-        val urls = url.split(",").flatMap { u -> getUrls(u) }
-
-        var success = false
-        for (a in urls) {
-            Log.i(TAG, "request $a")
-            withContext(Dispatchers.IO) {
-                try {
-                    val request = okhttp3.Request.Builder().url(a).build()
-                    val response = HttpClient.okHttpClient.newCall(request).execute()
-
-                    if (response.isSuccessful) {
-                        if (readEPG(response.bodyAlias()!!.byteStream())) {
-                            Log.i(TAG, "EPG $a success")
-                            success = true
-                        }
-                    } else {
-                        Log.e(TAG, "EPG $a ${response.codeAlias()}")
-                    }
-                } catch (e: Exception) {
-//                    Log.e(TAG, "EPG $a error", e)
-                    Log.e(TAG, "EPG $a error")
-                }
-            }
-
-            if (success) {
-                break
-            }
-        }
-
-        return success
-    }
-
     private suspend fun importFromUrl(url: String, id: String = "", silent: Boolean = false) {
-        val urls = getUrls(url).map { Pair(it, url) }
-
-        var err = 0
-        var shouldBreak = false
-        for ((a, b) in urls) {
-            Log.i(TAG, "request $a")
-            withContext(Dispatchers.IO) {
-                try {
-                    val request = okhttp3.Request.Builder().url(a).build()
-                    val response = HttpClient.okHttpClient.newCall(request).execute()
-
-                    if (response.isSuccessful) {
-                        val str = response.bodyAlias()?.string() ?: ""
-                        if (silent && !AutoRefresh.looksLikePlaylist(str)) {
-                            // Background refresh got an error page / empty
-                            // body: keep the cached channel list as-is.
-                            Log.e(TAG, "background refresh rejected non-playlist body")
-                            err = R.string.channel_format_error
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                tryStr2Channels(str, null, b, id, silent)
-                            }
-                            err = 0
-                        }
-                        shouldBreak = true
-                    } else {
-                        Log.e(TAG, "Request status ${response.codeAlias()}")
-                        err = R.string.channel_status_error
-                    }
-                } catch (e: JsonSyntaxException) {
-                    e.printStackTrace()
-                    Log.e(TAG, "JSON Parse Error", e)
-                    err = R.string.channel_format_error
-                    shouldBreak = true
-                } catch (e: NullPointerException) {
-                    e.printStackTrace()
-                    Log.e(TAG, "Null Pointer Error", e)
-                    err = R.string.channel_read_error
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    Log.e(TAG, "Request error $e")
-                    err = R.string.channel_request_error
-                }
-            }
-            if (shouldBreak) break
+        // A URL import is a new subscription now: it joins the merged
+        // table instead of replacing the previous source.
+        withContext(Dispatchers.Main) {
+            sources.addSource(Source(id = id.ifEmpty { null }, uri = url))
         }
-
-        if (err != 0 && !silent) {
-            err.showToast()
-        }
+        refreshSubscriptions(silent = silent)
     }
 
     fun reset(context: Context) {
@@ -450,19 +608,11 @@ class MainViewModel : ViewModel() {
     ) {
         try {
             if (str2Channels(str)) {
-                Log.i(TAG, "write to cacheFile $cacheFile $str")
-                cacheFile!!.writeText(str)
-                Log.i(TAG, "cacheFile ${getCache()}")
-                cacheChannels = str
+                writeChannelsCache(
+                    gson.toJson(listModel.map { it.tv }, typeTvList)
+                )
                 if (url.isNotEmpty()) {
-                    SP.configUrl = url
-                    val source = Source(
-                        id = id,
-                        uri = url
-                    )
-                    sources.addSource(
-                        source
-                    )
+                    sources.addSource(Source(id = id.ifEmpty { null }, uri = url))
                 }
                 // Silent background refresh must not re-fire channelsOk:
                 // its observer re-readies the playing channel.
@@ -482,29 +632,16 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    private fun str2Channels(str: String): Boolean {
+    /** Parse one playlist body (JSON / M3U / txt genre format). */
+    private fun parseChannels(str: String): Pair<List<TV>, String?>? {
         var string = str
-        if (initialized && string == cacheChannels) {
-            Log.w(TAG, "same channels")
-            return true
-        }
-
         val g = Gua()
         if (g.verify(str)) {
             string = g.decode(str)
         }
-
-        if (string.isEmpty()) {
-            Log.w(TAG, "channels is empty")
-            return false
-        }
-
-        if (initialized && string == cacheChannels) {
-            Log.w(TAG, "same channels")
-            return true
-        }
-
+        if (string.isEmpty()) return null
         val list: List<TV>
+        var epg: String? = null
 
         when (string[0]) {
             '[' -> {
@@ -513,12 +650,12 @@ class MainViewModel : ViewModel() {
                     Log.i(TAG, "导入频道 ${list.size} $list")
                 } catch (e: Exception) {
                     Log.e(TAG, "str2Channels", e)
-                    return false
+                    return null
                 }
             }
             '#' -> {
                 val parsed = M3uParser.parse(string)
-                parsed.epgUrl?.takeIf { it.isNotEmpty() }?.let { epgUrl = it }
+                epg = parsed.epgUrl
                 list = parsed.channels
                 Log.i(TAG, "导入频道 ${list.size} $list")
             }
@@ -578,9 +715,27 @@ class MainViewModel : ViewModel() {
         if (list.isEmpty()) {
             // Never replace a working channel list with an empty parse.
             Log.e(TAG, "parsed channel list is empty, keeping current")
-            return false
+            return null
         }
 
+        return if (list.isEmpty()) null else list to epg
+    }
+
+    private fun str2Channels(str: String): Boolean {
+        if (initialized && str == cacheChannels) {
+            Log.w(TAG, "same channels")
+            return true
+        }
+        val parsed = parseChannels(str) ?: return false
+        parsed.second?.takeIf { it.isNotEmpty() }?.let {
+            playlistEpgUrls = Subscriptions.splitUrls(it)
+        }
+        return applyChannels(Subscriptions.mergeChannels(listOf(parsed.first)), str)
+    }
+
+    /** Rebuild channel models from a (merged) channel list. */
+    private fun applyChannels(list: List<TV>, cacheKey: String = ""): Boolean {
+        if (list.isEmpty()) return false
         // Remember what is playing before the rebuild replaces every
         // TVModel: a silent refresh must not reset positions away from
         // the channel still streaming (guide then shows another
@@ -649,7 +804,7 @@ class MainViewModel : ViewModel() {
                 false
             }
         } ?: false
-        if (!restored && string != cacheChannels && g.encode(string) != cacheChannels) {
+        if (!restored && cacheKey.isNotEmpty() && cacheKey != cacheChannels) {
             groupModel.initPosition()
         }
 
@@ -667,6 +822,7 @@ class MainViewModel : ViewModel() {
         const val CACHE_FILE_NAME = "channels.txt"
         const val CACHE_EPG = "epg.xml"
         private const val EPG_MIN_INTERVAL_MS = 30 * 60 * 1000L
+        private const val GLIDE_CACHE_DIR = "image_manager_disk_cache"
         val DEFAULT_CHANNELS_FILE = R.raw.channels
     }
 }

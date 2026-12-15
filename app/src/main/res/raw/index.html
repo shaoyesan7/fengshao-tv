@@ -111,7 +111,7 @@
 </head>
 <body>
 <h1 class="title">我的電視·〇</h1>
-<h4>視頻源可以设置為地址/文本/文件其中之一</h4>
+<h4>订阅可添加多个，自动合并成一张频道表；缓存总上限 50MB，不会越加越大</h4>
 <h4>視頻源文本轉換：<a target="_blank" href="https://lizongying.github.io/js-gua64/">六十四卦編碼</a></h4>
 <hr/>
 
@@ -184,12 +184,12 @@
     const lang = {
         TRADITIONAL_CHINESE: {
             appName: '我的電視·〇',
-            description: '視頻源可以设置為地址/文本/文件其中之一',
-            uriLabel: '視頻源地址',
+            description: '订阅可添加多个，自动合并；缓存上限50MB',
+            uriLabel: '订阅地址（可添加多个）',
             plainTextLabel: '視頻源文本',
             uploadFileLabel: '視頻源文件，選擇後會自動上傳保存',
             channelLabel: '默認播放頻道，從1開始。0代表默认設置',
-            epgLabel: 'EPG',
+            epgLabel: 'EPG（多个用逗号分隔，自动合并）',
             proxyLabel: '代理地址',
             confirm: '確認',
             remove: '刪除',
@@ -198,11 +198,11 @@
         SIMPLIFIED_CHINESE: {
             appName: '我的电视·〇',
             description: '视频源可以设置为地址/文本/文件其中之一',
-            uriLabel: '视频源地址',
+            uriLabel: '订阅地址（可添加多个）',
             plainTextLabel: '视频源文本',
             uploadFileLabel: '视频源文件，选择后会自动上传保存',
             channelLabel: '默认播放频道，从1开始。0代表默認设置',
-            epgLabel: 'EPG',
+            epgLabel: 'EPG（多个用逗号分隔，自动合并）',
             proxyLabel: '代理地址',
             confirm: '确认',
             remove: '删除',
@@ -284,7 +284,7 @@
             }))
             showMessage('已確認', 3000);
 
-            let htmlString = `<div class="container history"><input type="text" readonly value="${uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${uuid}"/></div>`;
+            let htmlString = `<div class="container history"><input type="checkbox" checked class="toggle" data-source-id="${uuid}"/><input type="text" readonly value="${uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${uuid}"/></div>`;
             let doc = new DOMParser().parseFromString(htmlString, 'text/html');
             const firstChild = source.firstChild;
             if (firstChild) {
@@ -359,6 +359,14 @@
     }
 
     const handleRemove = () => {
+        document.querySelectorAll('.toggle').forEach(tg => {
+            tg.onchange = () => {
+                save('/api/toggle-source', JSON.stringify({
+                    sourceId: tg.dataset.sourceId.trim()
+                }))
+                showMessage(tg.checked ? '已启用，合并刷新中' : '已停用，合并刷新中', 3000);
+            }
+        })
         const removes = document.querySelectorAll('.remove');
         [...removes].forEach(remove => {
             remove.value = t('remove');
@@ -389,7 +397,7 @@
 
                 add.parentElement.remove();
 
-                let htmlString = `<div class="container history"><input type="text" readonly value="${uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${uuid}"/></div>`;
+                let htmlString = `<div class="container history"><input type="checkbox" checked class="toggle" data-source-id="${uuid}"/><input type="text" readonly value="${uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${uuid}"/></div>`;
                 let doc = new DOMParser().parseFromString(htmlString, 'text/html');
                 const firstChild = source.firstChild;
                 if (firstChild) {
@@ -426,12 +434,12 @@
         console.log(json);
         document.querySelector('#channel').value = json.channelDefault;
         document.querySelector('#uri').value = json.channelUri;
-        document.querySelector('#plain-text').value = json.channelText;
+        document.querySelector('#plain-text').value = (json.channelText || '').startsWith('[') ? '' : json.channelText;
         document.querySelector('#epg').value = json.epg;
         document.querySelector('#proxy').value = json.proxy;
 
         json.history.forEach(v => {
-            let htmlString = `<div class="container history"><input type="text" readonly value="${v.uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${v.id}"/></div>`;
+            let htmlString = `<div class="container history"><input type="checkbox" ${v.enabled === false ? '' : 'checked'} class="toggle" data-source-id="${v.id}"/><input type="text" readonly value="${v.uri}" class="source-grey"/><input type="button" value="删除" class="remove" data-source-id="${v.id}"/></div>`;
             let doc = new DOMParser().parseFromString(htmlString, 'text/html');
             source.appendChild(doc.body.firstChild);
         })
