@@ -140,10 +140,11 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             cacheEPG = File(appDirectory, CACHE_EPG)
             if (!cacheEPG.exists()) {
-                cacheEPG.createNewFile()
+                withContext(Dispatchers.IO) { cacheEPG.createNewFile() }
             } else {
                 Log.i(TAG, "cacheEPG exists")
-                if (readEPG(cacheEPG.readText())) {
+                val cached = withContext(Dispatchers.IO) { cacheEPG.readText() }
+                if (readEPG(cached)) {
                     Log.i(TAG, "cacheEPG success")
                 } else {
                     Log.i(TAG, "cacheEPG failure")
@@ -198,22 +199,40 @@ class MainViewModel : ViewModel() {
                 }
             val res = EPGXmlParser().parse(stream)
 
-            withContext(Dispatchers.Main) {
-                val e1 = mutableMapOf<String, List<EPG>>()
-                for (m in listModel) {
-                    val channelId = EpgMatcher.match(
-                        m.tv.tvgId, m.tv.name, m.tv.title, res.channels
-                    ) ?: continue
-                    val epg = res.programmes[channelId] ?: continue
-                    m.setEpg(epg)
-                    // Cache under both tvg-id and name so the cache path can
-                    // find it whichever the source provides next launch.
-                    if (m.tv.tvgId.isNotEmpty()) e1[m.tv.tvgId.lowercase()] = epg
-                    val name = m.tv.name.ifEmpty { m.tv.title }.lowercase()
-                    if (name.isNotEmpty()) e1[name] = epg
-                }
-                cacheEPG.writeText(gson.toJson(e1))
+            // Match on IO with a prebuilt index. 1013 ran this loop on
+            // Dispatchers.Main with per-channel re-normalization of all
+            // EPG keys: guide never appeared + ANR. Only setEpg (LiveData)
+            // touches Main, batched at the end.
+            val index = EpgMatcher.Index(res.channels)
+            // Cache v2: programmes stored once per EPG channel id plus a
+            // tv-key -> channel-id map. The old format duplicated the full
+            // programme list under both tvg-id and name keys (tens of MB
+            // JSON written/read on the UI path).
+            val programmes = mutableMapOf<String, List<EPG>>()
+            val keyMap = mutableMapOf<String, String>()
+            val assignments = mutableListOf<Pair<TVModel, List<EPG>>>()
+            for (m in listModel) {
+                val channelId = index.match(m.tv.tvgId, m.tv.name, m.tv.title)
+                    ?: continue
+                val epg = res.programmes[channelId] ?: continue
+                if (epg.isEmpty()) continue
+                assignments.add(m to epg)
+                programmes[channelId] = epg
+                if (m.tv.tvgId.isNotEmpty()) keyMap[m.tv.tvgId.lowercase()] = channelId
+                val name = m.tv.name.ifEmpty { m.tv.title }.lowercase()
+                if (name.isNotEmpty()) keyMap[name] = channelId
             }
+            Log.i(TAG, "readEPG matched ${assignments.size}/${listModel.size}")
+            if (assignments.isEmpty()) {
+                // Never poison the cache / wipe a working guide with an
+                // empty result (bad download, format change, ...).
+                Log.e(TAG, "readEPG matched nothing, keeping old guide/cache")
+                return@withContext false
+            }
+            withContext(Dispatchers.Main) {
+                for ((m, epg) in assignments) m.setEpg(epg)
+            }
+            cacheEPG.writeText(gson.toJson(mapOf("v" to 2, "programmes" to programmes, "map" to keyMap)))
             Log.i(TAG, "readEPG success")
             true
         } catch (e: Exception) {
@@ -224,19 +243,40 @@ class MainViewModel : ViewModel() {
 
     private suspend fun readEPG(str: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val res: Map<String, List<EPG>> = gson.fromJson(str, typeEPGMap)
+            if (str.isBlank()) return@withContext false
+            val root = com.google.gson.JsonParser.parseString(str)
+            val res: Map<String, List<EPG>> = if (
+                root.isJsonObject && root.asJsonObject.has("v")
+            ) {
+                // v2: resolve tv-key -> channel-id -> programmes (deduped).
+                val obj = root.asJsonObject
+                val programmes: Map<String, List<EPG>> =
+                    gson.fromJson(obj.get("programmes"), typeEPGMap)
+                val keyMap: Map<String, String> = gson.fromJson(
+                    obj.get("map"),
+                    object : com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
+                )
+                keyMap.mapNotNull { (k, id) -> programmes[id]?.let { k to it } }.toMap()
+            } else {
+                // Legacy cache (<=1013): keys are tvg-id / name directly.
+                gson.fromJson(str, typeEPGMap)
+            }
+            if (res.isEmpty()) return@withContext false
 
+            // Same indexed matching on IO; Main only applies results.
+            val index = EpgMatcher.Index(
+                res.keys.map { EpgMatcher.Channel(it, listOf(it)) }
+            )
+            val assignments = mutableListOf<Pair<TVModel, List<EPG>>>()
+            for (m in listModel) {
+                val key = index.match(m.tv.tvgId, m.tv.name, m.tv.title)
+                    ?: continue
+                res[key]?.takeIf { it.isNotEmpty() }
+                    ?.let { assignments.add(m to it) }
+            }
+            Log.i(TAG, "readEPG cache matched ${assignments.size}/${listModel.size}")
             withContext(Dispatchers.Main) {
-                // Cache keys are tvg-id / channel name from the last match;
-                // resolve through the same matcher so a renamed channel
-                // still finds its guide instead of a substring neighbour.
-                val cacheChannels = res.keys.map { EpgMatcher.Channel(it, listOf(it)) }
-                for (m in listModel) {
-                    val key = EpgMatcher.match(
-                        m.tv.tvgId, m.tv.name, m.tv.title, cacheChannels
-                    ) ?: continue
-                    res[key]?.let { m.setEpg(it) }
-                }
+                for ((m, epg) in assignments) m.setEpg(epg)
             }
             Log.i(TAG, "readEPG success")
             true

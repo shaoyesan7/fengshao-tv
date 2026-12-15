@@ -106,4 +106,30 @@ class EpgMatcherTest {
         // 同名合并后保留带 tvg-id 的那条
         assertEquals("辽宁卫视", parsed.first { it.name == "辽宁卫视" }.tvgId)
     }
+
+    @Test
+    fun indexMatchesManyChannelsFast() {
+        // 1013 regression: matching ~1900 source channels against ~928
+        // EPG channels re-normalized every EPG key per channel on the
+        // main thread -> guide never showed + ANR. Indexed matching must
+        // resolve the real channels and stay fast.
+        val epgChannels = channels + (1..900).map { ch("频道$it") }
+        val index = EpgMatcher.Index(epgChannels)
+        val start = System.nanoTime()
+        var matched = 0
+        repeat(1900) { i ->
+            val id = when (i % 4) {
+                0 -> index.match("CCTV1", "CCTV-1", "CCTV-1")
+                1 -> index.match("辽宁卫视", "辽宁卫视", "辽宁卫视")
+                2 -> index.match("", "湖南卫视高清", "湖南卫视高清")
+                else -> index.match("", "频道${(i % 900) + 1}", "频道${(i % 900) + 1}")
+            }
+            if (id != null) matched++
+        }
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertEquals(1900, matched)
+        assertEquals("CCTV1", index.match("CCTV1", "CCTV-1", "CCTV-1"))
+        assertEquals("辽宁卫视", index.match("辽宁卫视", "辽宁卫视", "辽宁卫视"))
+        assertTrue("indexed matching too slow: ${elapsedMs}ms", elapsedMs < 2000)
+    }
 }

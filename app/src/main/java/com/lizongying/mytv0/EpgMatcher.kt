@@ -52,74 +52,108 @@ object EpgMatcher {
     }
 
     /**
+     * Prebuilt lookup index. Building it normalizes every EPG key once;
+     * matching a source channel is then a handful of map lookups.
+     *
+     * The 1013 regression: match() re-normalized all ~928 EPG channels
+     * (ids + names, several passes) for every one of ~1900 source
+     * channels, and the caller ran that loop on Dispatchers.Main --
+     * tens of millions of normalize() calls on the UI thread, so the
+     * guide never appeared and Android reported the app unresponsive.
+     */
+    class Index(channels: List<Channel>) {
+        private val byIdLower = HashMap<String, MutableList<Channel>>()
+        private val byIdNorm = HashMap<String, MutableList<Channel>>()
+        private val byKeyLower = HashMap<String, MutableList<Channel>>()
+        private val byKeyNorm = HashMap<String, MutableList<Channel>>()
+        // Normalized keys per channel, precomputed for containment fallback.
+        private val normKeys: List<Pair<Channel, List<String>>>
+
+        init {
+            fun put(map: HashMap<String, MutableList<Channel>>, key: String, ch: Channel) {
+                if (key.isEmpty()) return
+                val list = map.getOrPut(key) { mutableListOf() }
+                if (ch !in list) list.add(ch)
+            }
+            normKeys = channels.map { ch ->
+                put(byIdLower, ch.id.lowercase(), ch)
+                put(byIdNorm, normalize(ch.id), ch)
+                val keys = (listOf(ch.id) + ch.names).distinct()
+                for (k in keys) {
+                    put(byKeyLower, k.lowercase(), ch)
+                    put(byKeyNorm, normalize(k), ch)
+                }
+                ch to keys.map { normalize(it) }.filter { it.length >= 2 }.distinct()
+            }
+        }
+
+        fun match(tvgId: String, name: String, title: String): String? {
+            // 1. tvg-id exact / normalized against channel id.
+            val id = tvgId.trim()
+            if (id.isNotEmpty()) {
+                byIdLower[id.lowercase()]?.firstOrNull()?.let { return it.id }
+                val nid = normalize(id)
+                if (nid.isNotEmpty()) {
+                    val hits = byIdNorm[nid].orEmpty()
+                    if (hits.size == 1) return hits[0].id
+                }
+            }
+
+            val candidates = listOf(name, title).map { it.trim() }
+                .filter { it.isNotEmpty() }.distinct()
+            if (candidates.isEmpty()) return null
+
+            // 2. Exact display-name (or id) match.
+            for (cand in candidates) {
+                val hits = byKeyLower[cand.lowercase()].orEmpty()
+                if (hits.size == 1) return hits[0].id
+                if (hits.size > 1) return null
+            }
+
+            // 3. Normalized equality.
+            for (cand in candidates) {
+                val n = normalize(cand)
+                if (n.isEmpty()) continue
+                val hits = byKeyNorm[n].orEmpty()
+                if (hits.size == 1) return hits[0].id
+                if (hits.size > 1) return null
+            }
+
+            // 4. Containment fallback, unique best only, over precomputed
+            //    normalized keys (no re-normalizing per channel).
+            for (cand in candidates) {
+                val n = normalize(cand)
+                if (n.length < 2) continue
+                var bestLen = -1
+                var best: Channel? = null
+                var tie = false
+                for ((ch, keys) in normKeys) {
+                    val len = keys.filter { n.contains(it) }.maxOfOrNull { it.length }
+                        ?: continue
+                    if (len > bestLen) {
+                        bestLen = len; best = ch; tie = false
+                    } else if (len == bestLen) {
+                        tie = true
+                    }
+                }
+                if (best != null) {
+                    if (!tie) return best.id
+                    continue
+                }
+                val reverse = normKeys.filter { (_, keys) -> keys.any { it.contains(n) } }
+                if (reverse.size == 1) return reverse[0].first.id
+            }
+            return null
+        }
+    }
+
+    /**
      * Returns the matched EPG channel id, or null.
      * [tvgId] from the M3U, [name] = tvg-name, [title] = display title.
+     * For matching many channels build one [Index] and reuse it.
      */
     fun match(tvgId: String, name: String, title: String, channels: List<Channel>): String? {
         if (channels.isEmpty()) return null
-
-        // 1. tvg-id exact / normalized against channel id.
-        val id = tvgId.trim()
-        if (id.isNotEmpty()) {
-            channels.firstOrNull { it.id.equals(id, ignoreCase = true) }
-                ?.let { return it.id }
-            val nid = normalize(id)
-            if (nid.isNotEmpty()) {
-                val hits = channels.filter { normalize(it.id) == nid }
-                if (hits.size == 1) return hits[0].id
-            }
-        }
-
-        val candidates = listOf(name, title).map { it.trim() }.filter { it.isNotEmpty() }
-            .distinct()
-        if (candidates.isEmpty()) return null
-
-        // 2. Exact display-name (or id) match.
-        for (cand in candidates) {
-            val hits = channels.filter { ch ->
-                ch.id.equals(cand, ignoreCase = true) ||
-                    ch.names.any { it.equals(cand, ignoreCase = true) }
-            }
-            if (hits.size == 1) return hits[0].id
-            if (hits.size > 1) return null
-        }
-
-        // 3. Normalized equality.
-        for (cand in candidates) {
-            val n = normalize(cand)
-            if (n.isEmpty()) continue
-            val hits = channels.filter { ch ->
-                normalize(ch.id) == n || ch.names.any { normalize(it) == n }
-            }
-            if (hits.size == 1) return hits[0].id
-            if (hits.size > 1) return null
-        }
-
-        // 4. Containment fallback, unique best only.
-        //    Forward: channel name contains the EPG key (CCTV-1综合 ⊃ CCTV1
-        //    after normalization is false, but 湖南卫视高清 ⊃ 湖南卫视 true);
-        //    longest key wins so CCTV-10 beats CCTV-1.
-        //    Reverse: EPG key contains channel name (CCTV1综合 ⊃ CCTV1);
-        //    only when exactly one such channel exists.
-        for (cand in candidates) {
-            val n = normalize(cand)
-            if (n.length < 2) continue
-            val forward = channels.mapNotNull { ch ->
-                val keys = (listOf(ch.id) + ch.names).map { normalize(it) }
-                    .filter { it.length >= 2 && n.contains(it) }
-                keys.maxByOrNull { it.length }?.let { ch to it.length }
-            }
-            if (forward.isNotEmpty()) {
-                val best = forward.maxOf { it.second }
-                val winners = forward.filter { it.second == best }
-                if (winners.size == 1) return winners[0].first.id
-                continue
-            }
-            val reverse = channels.filter { ch ->
-                (listOf(ch.id) + ch.names).any { normalize(it).contains(n) }
-            }
-            if (reverse.size == 1) return reverse[0].id
-        }
-        return null
+        return Index(channels).match(tvgId, name, title)
     }
 }
