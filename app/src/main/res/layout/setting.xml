@@ -243,6 +243,17 @@
             app:trackTint="@color/switch_track_color"
             />
         <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switch_multi_view"
+            android:text="@string/multi_view"
+            android:textColor="@color/title_blur"
+            android:textSize="14sp"
+            android:layout_marginTop="5dp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:thumbTint="@color/switch_thumb_color"
+            app:trackTint="@color/switch_track_color"
+            />
+        <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switch_soft_decode"
             android:text="@string/soft_decode"
             android:textColor="@color/title_blur"

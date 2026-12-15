@@ -234,6 +234,17 @@ class PlayerFragment : Fragment() {
         }
     }
 
+    fun pausePlayback() {
+        runCatching { player?.pause() }
+    }
+
+    fun resumePlayback() {
+        runCatching {
+            player?.prepare()
+            player?.play()
+        }
+    }
+
     fun seekBy(deltaMs: Long): Boolean {
         val p = player ?: return false
         if (!p.isCurrentMediaItemSeekable) return false

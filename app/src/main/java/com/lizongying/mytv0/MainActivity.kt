@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private var menuFragment = MenuFragment()
     private var settingFragment = SettingFragment()
     private var programFragment = ProgramFragment()
+    private var multiViewFragment = MultiViewFragment()
 
     private val handler = Handler(Looper.myLooper()!!)
     private val delayHideMenu = UiTimeouts.MENU_HIDE_MS
@@ -423,6 +424,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun enterMultiView() {
+        hideFragment(settingFragment)
+        hideFragment(menuFragment)
+        hideFragment(programFragment)
+        showFragment(multiViewFragment)
+        // Fragment transaction is async; start after it is attached.
+        window.decorView.post {
+            playerFragment.pausePlayback()
+            multiViewFragment.start()
+            "多画面：上下换台，菜单键切2/4，OK全屏，返回退出".showToast()
+        }
+    }
+
+    /** Exit multi-view; channelIndex >= 0 plays that channel fullscreen. */
+    fun exitMultiView(channelIndex: Int = -1) {
+        multiViewFragment.stop()
+        hideFragment(multiViewFragment)
+        if (channelIndex >= 0) {
+            play(channelIndex)
+        } else {
+            playerFragment.resumePlayback()
+        }
+    }
+
     fun onPlayEnd() {
         val tvModel = viewModel.groupModel.getCurrent()!!
         if (SP.repeatInfo) {
@@ -614,6 +639,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun back() {
+        if (multiViewFragment.active) {
+            exitMultiView()
+            return
+        }
+
         if (menuFragment.isAdded && !menuFragment.isHidden) {
             hideFragment(menuFragment)
             return
@@ -722,6 +752,34 @@ class MainActivity : AppCompatActivity() {
 
     fun onKey(keyCode: Int): Boolean {
         Log.d(TAG, "keyCode $keyCode")
+        if (multiViewFragment.active) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                    exitMultiView()
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU -> {
+                    multiViewFragment.toggleCount()
+                    return true
+                }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                    multiViewFragment.fullscreen()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    multiViewFragment.changeChannel(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    multiViewFragment.changeChannel(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    // Let Android focus search move between cells.
+                    return false
+                }
+            }
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_0,
             KeyEvent.KEYCODE_1,

@@ -117,6 +117,15 @@ class SettingFragment : Fragment() {
         val switchDisplaySeconds = _binding?.switchDisplaySeconds
         switchDisplaySeconds?.isChecked = SP.displaySeconds
 
+        val switchMultiView = _binding?.switchMultiView
+        switchMultiView?.isChecked = false
+        switchMultiView?.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                switchMultiView.isChecked = false
+                mainActivity.enterMultiView()
+            }
+        }
+
         val switchSoftDecode = _binding?.switchSoftDecode
         switchSoftDecode?.isChecked = SP.softDecode
         switchSoftDecode?.setOnCheckedChangeListener { _, isChecked ->
@@ -255,6 +264,7 @@ class SettingFragment : Fragment() {
             binding.switchCompactMenu,
             binding.switchDisplaySeconds,
             binding.switchSoftDecode,
+            binding.switchMultiView,
         )) {
             i.textSize = textSizeSwitch
             i.layoutParams = layoutParamsSwitch

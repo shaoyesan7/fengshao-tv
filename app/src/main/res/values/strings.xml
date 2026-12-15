@@ -53,4 +53,5 @@
     <string name="no_video_source">No Video Source</string>
     <string name="soft_decode">Soft Decode</string>
     <string name="epg_is_empty">EPG is empty</string>
+    <string name="multi_view">多画面（菜单键切2/4）</string>
 </resources>

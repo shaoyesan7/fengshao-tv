@@ -60,6 +60,8 @@ object SP {
 
     private const val KEY_SOFT_DECODE = "soft_decode"
 
+    private const val KEY_MULTI_COUNT = "multi_count"
+
     const val DEFAULT_CHANNEL_REVERSAL = false
     const val DEFAULT_CHANNEL_NUM = false
     const val DEFAULT_TIME = true
@@ -172,6 +174,10 @@ object SP {
     var displaySeconds: Boolean
         get() = sp.getBoolean(KEY_DISPLAY_SECONDS, DEFAULT_DISPLAY_SECONDS)
         set(value) = sp.edit().putBoolean(KEY_DISPLAY_SECONDS, value).apply()
+
+    var multiCount: Int
+        get() = sp.getInt(KEY_MULTI_COUNT, 2)
+        set(value) = sp.edit().putInt(KEY_MULTI_COUNT, if (value == 4) 4 else 2).apply()
 
     var softDecode: Boolean
         get() = sp.getBoolean(KEY_SOFT_DECODE, DEFAULT_SOFT_DECODE)

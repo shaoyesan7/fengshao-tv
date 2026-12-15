@@ -1,0 +1,64 @@
+package com.lizongying.mytv0
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MultiViewTest {
+
+    @Test
+    fun layout2And4() {
+        val two = MultiView.layout(2)
+        assertEquals(2, two.size)
+        assertEquals(0.5f, two[0].width, 0.001f)
+        assertEquals(1f, two[0].height, 0.001f)
+        assertEquals(0.5f, two[1].left, 0.001f)
+        val four = MultiView.layout(4)
+        assertEquals(4, four.size)
+        assertEquals(0.5f, four[3].left, 0.001f)
+        assertEquals(0.5f, four[3].top, 0.001f)
+        // Unknown counts fall back to 2.
+        assertEquals(2, MultiView.layout(3).size)
+    }
+
+    @Test
+    fun soundFollowsSelected() {
+        val s = MultiView.State(4, 10, 100)
+        assertEquals(listOf(1f, 0f, 0f, 0f), s.volumes())
+        assertTrue(s.select(2))
+        assertEquals(listOf(0f, 0f, 1f, 0f), s.volumes())
+        assertFalse(s.select(4))
+        assertEquals(2, s.selected)
+    }
+
+    @Test
+    fun toggleCountKeepsSelectionValid() {
+        val s = MultiView.State(4, 0, 100)
+        s.select(3)
+        assertEquals(2, s.toggleCount())
+        assertEquals(1, s.selected)
+        assertEquals(listOf(0f, 1f), s.volumes())
+        assertEquals(4, s.toggleCount())
+    }
+
+    @Test
+    fun perCellChannelWrap() {
+        val s = MultiView.State(2, 0, 10)
+        // Cells start at consecutive channels.
+        assertEquals(listOf(0, 1), s.channels.take(2))
+        assertEquals(9, s.changeChannel(-1, 10))
+        assertEquals(0, s.changeChannel(1, 10))
+        // Other cell untouched.
+        assertEquals(1, s.channels[1])
+        s.select(1)
+        assertEquals(2, s.changeChannel(1, 10))
+        assertEquals(2, s.fullscreenChannel())
+    }
+
+    @Test
+    fun startChannelWraps() {
+        val s = MultiView.State(4, 9, 10)
+        assertEquals(listOf(9, 0, 1, 2), s.channels)
+    }
+}
