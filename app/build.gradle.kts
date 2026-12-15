@@ -40,6 +40,19 @@ android {
         }
     }
 
+    // ABI splits: slim per-arch packages (arm64 phone / armv7 N1)
+    // alongside the universal package. Same package name + same fixed
+    // signing key + same versionCode, so slim installs over debug
+    // (and vice versa) keeping all config.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("fengshao")
@@ -47,6 +60,7 @@ android {
         release {
             signingConfig = signingConfigs.getByName("fengshao")
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -129,8 +143,19 @@ dependencies {
 
 // Gate: no APK unless unit tests pass (CI runs assembleDebug only,
 // so bind the test task here instead of editing the workflow).
+// Slim coexistence: assembleDebug also builds the R8 release splits
+// and copies them next to the debug APKs, so one CI artifact carries
+// both the universal debug package (fallback) and slim per-arch
+// release packages. Same signing key/package/versionCode throughout.
+val copySlimApks = tasks.register<Copy>("copySlimApks") {
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.dir("outputs/apk/release"))
+    include("*.apk")
+    into(layout.buildDirectory.dir("outputs/apk/debug"))
+    rename { "slim-$it" }
+}
 tasks.configureEach {
     if (name == "assembleDebug") {
-        dependsOn("testDebugUnitTest")
+        dependsOn("testDebugUnitTest", copySlimApks)
     }
 }

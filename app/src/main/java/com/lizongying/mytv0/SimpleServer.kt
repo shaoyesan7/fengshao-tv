@@ -261,7 +261,7 @@ class SimpleServer(private val context: Context, private val viewModel: MainView
                     Log.i(TAG, "req $req")
                     if (req.sourceId.isNotEmpty()) {
                         val res = viewModel.sources.sourcesValue.any { it.id == req.sourceId }
-                            if (res) viewModel.removeSubscription(req.sourceId)
+                        if (res) viewModel.removeSubscription(req.sourceId)
                         if (res) {
                             Log.i(TAG, "remove source success ${req.sourceId}")
                         } else {
