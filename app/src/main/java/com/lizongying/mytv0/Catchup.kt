@@ -53,12 +53,14 @@ object Catchup {
         } catch (_: Exception) {
             return Result(null, "回看模板格式不认识（${templateKind(effective)}）")
         }
-        // Unfilled placeholders mean an unknown template dialect; playing
-        // a URL with literal ${...} only earns a server error, so bail out.
-        if (filled.contains("\${") || filled.contains("{utc") ||
-            filled.contains("{start") || filled.contains("{end")
-        ) {
-            return Result(null, "回看模板格式不认识（${templateKind(effective)}）")
+        // Only block on residual placeholders that look like unfilled
+        // time placeholders; unknown braces (e.g. token params) must not
+        // mis-kill an otherwise playable URL. Report the residual
+        // fragment (placeholder only, never the full address).
+        val residual = Regex("""\$?\{(?:\(?[be]\)?|utc|utcend|start|end|begin|timestamp|duration|starttime|endtime)[^}]{0,40}}""")
+            .find(filled)?.value
+        if (residual != null) {
+            return Result(null, "回看模板格式不认识（${templateKind(effective)}：$residual）")
         }
         val url = when (mode.lowercase(Locale.ROOT)) {
             "append" -> appendTo(liveUrl, filled)
@@ -99,6 +101,11 @@ object Catchup {
 
     fun fill(template: String, beginSec: Long, endSec: Long, timeZone: TimeZone): String {
         var out = template.replace("&amp;", "&")
+        // URL-encoded placeholders: %24%7B(b)...%7D
+        out = out.replace("%24%7B", "\${", ignoreCase = true)
+            .replace("%24{", "\${")
+            .replace("%7B", "{", ignoreCase = true)
+            .replace("%7D", "}", ignoreCase = true)
         // ${(b)yyyyMMddHHmmss} / ${(e)yyyyMMddHHmmss}，也兼容不带 $ 的 {(b)...}
         out = Regex("""\$?\{\(b\)([^}]+)}""").replace(out) { format(beginSec, it.groupValues[1], timeZone) }
         out = Regex("""\$?\{\(e\)([^}]+)}""").replace(out) { format(endSec, it.groupValues[1], timeZone) }
@@ -109,6 +116,17 @@ object Catchup {
         // {utc:yyyyMMddHHmmss} / {utcend:...} 带格式的 utc
         out = Regex("""\$?\{utc:([^}]+)}""").replace(out) { format(beginSec, it.groupValues[1], timeZone) }
         out = Regex("""\$?\{utcend:([^}]+)}""").replace(out) { format(endSec, it.groupValues[1], timeZone) }
+        // ${b:fmt} ${e:fmt} ${begin:fmt} ${start:fmt} ${end:fmt} 等带格式命名占位
+        out = Regex("""\$?\{(?:b|begin|start|starttime|timestamp):([^}]+)}""")
+            .replace(out) { format(beginSec, strftimeToPattern(it.groupValues[1]), timeZone) }
+        out = Regex("""\$?\{(?:e|end|endtime):([^}]+)}""")
+            .replace(out) { format(endSec, strftimeToPattern(it.groupValues[1]), timeZone) }
+        // 无格式命名占位：epoch 秒
+        out = Regex("""\$?\{(?:begin|starttime|timestamp|b)\}""").replace(out, beginSec.toString())
+        out = Regex("""\$?\{(?:endtime|e)\}""").replace(out, endSec.toString())
+        out = out.replace("[start]", beginSec.toString())
+            .replace("[begin]", beginSec.toString())
+            .replace("[end]", endSec.toString())
         out = Regex("""\$?\{duration\}""").replace(out, (endSec - beginSec).toString())
         out = Regex("""\{duration:(\d+)\}""").replace(out) {
             ((endSec - beginSec) / it.groupValues[1].toLong()).toString()
@@ -131,13 +149,34 @@ object Catchup {
                 if (out.contains(token)) out = out.replace(token, format(beginSec, pattern, timeZone))
             }
         }
+        // 裸 $ 格式串：$yyyyMMddHHmmss（begin time）
+        out = Regex("""\$([yMdHms:\-/ ]{8,})""").replace(out) {
+            format(beginSec, it.groupValues[1].trim(), timeZone)
+        }
+        // playseek=0 占位型全址模板
+        out = Regex("""(?i)(playseek=)0(?=&|$)""").replace(out) {
+            it.groupValues[1] + format(beginSec, "yyyyMMddHHmmss", timeZone) +
+                "-" + format(endSec, "yyyyMMddHHmmss", timeZone)
+        }
+        if (out.contains("%s")) out = out.replace("%s", beginSec.toString())
         return out
     }
 
+    private fun strftimeToPattern(fmt: String): String {
+        if (!fmt.contains("%")) return fmt
+        return fmt.replace("%Y", "yyyy").replace("%m", "MM").replace("%d", "dd")
+            .replace("%H", "HH").replace("%M", "mm").replace("%S", "ss")
+    }
+
     private fun format(sec: Long, pattern: String, timeZone: TimeZone): String {
-        // Some templates carry an unquoted 'T' (ISO style) which
-        // SimpleDateFormat rejects with IllegalArgumentException.
-        val safe = pattern.replace("T", "'T'")
+        // Quote only UNquoted 'T' (ISO style); already-quoted 'T' stays.
+        val safe = buildString {
+            var quoted = false
+            for (c in pattern) {
+                if (c == '\'') quoted = !quoted
+                if (c == 'T' && !quoted) append("'T'") else append(c)
+            }
+        }
         val sdf = try {
             SimpleDateFormat(safe, Locale.ROOT)
         } catch (_: Exception) {

@@ -1,4 +1,5 @@
 import java.io.BufferedReader
+import java.util.Base64
 
 plugins {
     alias(libs.plugins.android.application)
@@ -21,8 +22,30 @@ android {
         viewBinding = true
     }
 
+    // Fixed signing key (personal project): keystore ships base64-encoded
+    // in the repo so every CI build has the SAME signature and installs
+    // as an upgrade, keeping user config. Trade-off: anyone can sign
+    // with this key; acceptable for a personal open-source debug build.
+    signingConfigs {
+        create("fengshao") {
+            val b64 = file("fengshao.keystore.b64")
+            val ks = file("fengshao.keystore")
+            if (b64.exists() && !ks.exists()) {
+                ks.writeBytes(Base64.getMimeDecoder().decode(b64.readText()))
+            }
+            storeFile = ks
+            storePassword = "fengshaotv"
+            keyAlias = "fengshao"
+            keyPassword = "fengshaotv"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fengshao")
+        }
         release {
+            signingConfig = signingConfigs.getByName("fengshao")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -54,6 +77,9 @@ fun getTag(): String {
 }
 
 fun getVersionCode(): Int {
+    // CI: monotonically increasing via GitHub run number so every build
+    // installs as an upgrade over the previous one.
+    System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { return 1000 + it }
     return try {
         val arr = (getTag().replace(".", " ").replace("-", " ") + " 0").split(" ")
         arr[0].toInt() * 16777216 + arr[1].toInt() * 65536 + arr[2].toInt() * 256 + arr[3].toInt()
