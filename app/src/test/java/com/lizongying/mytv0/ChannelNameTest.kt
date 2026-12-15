@@ -168,6 +168,12 @@ class ChannelNameTest {
             http://b/yijia-sd
             #EXTINF:-1 tvg-id="辽宁宜佳购物" group-title="辽宁地方",辽宁宜佳购物
             http://a/yijia-hd
+            #EXTINF:-1 tvg-id="☘️辽宁教育青少" group-title="☘️辽宁频道",☘️辽宁教育青少
+            http://b/qingshao-emoji
+            #EXTINF:-1 tvg-id="教育青少" group-title="☘️辽宁频道",📺教育青少
+            http://b/qingshao-short
+            #EXTINF:-1 tvg-id="辽宁教育" group-title="☘️辽宁频道",辽宁教育
+            http://b/qingshao-jiaoyu
             #EXTINF:-1 tvg-id="辽宁移动" group-title="辽宁地方",辽宁移动
             http://a/yidong
         """.trimIndent()
@@ -179,6 +185,8 @@ class ChannelNameTest {
         for (n in eleven) assertTrue("missing $n in $names", n in names)
         assertTrue("辽宁卫视4K" in names)
         assertEquals(12, parsed.size)
+        // 教育青少变体（带表情/短名/辽宁教育）全合进一条，线路不丢。
+        assertEquals(5, parsed.first { it.name == "辽宁教育青少" }.uris.size)
         // 分组保原样：卫视回卫视组，其余辽宁地方组。
         assertEquals("卫视", parsed.first { it.name == "辽宁卫视" }.group)
         assertEquals("卫视", parsed.first { it.name == "辽宁卫视4K" }.group)

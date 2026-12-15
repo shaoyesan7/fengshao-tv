@@ -125,8 +125,11 @@ object Subscriptions {
                     merged[found] = cur.copy(
                         // 分组保原样：规范名条目的原分组优先，顺序保首现。
                         group = if (tv.group.isNotEmpty() &&
-                            rawName == ChannelName.displayName(rawName) &&
-                            repRawNames[found] != rawName) tv.group else cur.group,
+                            ((rawName == ChannelName.displayName(rawName) &&
+                                repRawNames[found] != rawName) ||
+                                (idKey == nameKey &&
+                                    repIdKeys[found] != idKey))) tv.group
+                        else cur.group,
                         uris = uris,
                         logo = cur.logo.ifEmpty { tv.logo },
                         tvgId = cur.tvgId.ifEmpty { tv.tvgId },

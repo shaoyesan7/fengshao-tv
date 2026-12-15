@@ -135,9 +135,13 @@ object M3uParser {
                     // 不能把频道搬去别的组），顺序保首现。
                     tvs.firstOrNull {
                         it.group.isNotEmpty() &&
-                            ChannelName.displayName(it.name.ifEmpty { it.title }) == display &&
+                            ChannelName.key(it.tvgId) == ChannelName.key(display) &&
                             it.name.ifEmpty { it.title }.trim() == display
                     }?.group
+                        ?: tvs.firstOrNull {
+                            it.group.isNotEmpty() &&
+                                it.name.ifEmpty { it.title }.trim() == display
+                        }?.group
                         ?: tvs.firstOrNull { it.group.isNotEmpty() }?.group ?: "",
                     SourceType.UNKNOWN,
                     tvs.firstOrNull { it.number >= 0 }?.number ?: -1,

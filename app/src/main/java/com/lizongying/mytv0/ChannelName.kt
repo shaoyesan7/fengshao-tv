@@ -14,6 +14,8 @@ object ChannelName {
 /** 已知同台异名 -> 规范名（显示也用规范名）。 */
 private val ALIASES = mapOf(
 "辽宁青少" to "辽宁教育青少",
+"教育青少" to "辽宁教育青少",
+"青少" to "辽宁教育青少",
 "辽宁教育" to "辽宁教育青少",
 "宜佳购物" to "辽宁宜佳购物",
 "辽宁宜佳" to "辽宁宜佳购物",
@@ -27,7 +29,7 @@ private val SUFFIXES = listOf("高清", "超清", "频道", "hd")
 /** 去空格/标点、去画质与「频道」后缀、小写。 */
 fun normalize(raw: String): String {
 var s = raw.trim().lowercase()
-.replace(Regex("[\\s·・\\-—_()（）\\[\\]]"), "")
+.replace(Regex("[^\\p{L}\\p{N}]"), "")
 var changed = true
 while (changed) {
 changed = false
