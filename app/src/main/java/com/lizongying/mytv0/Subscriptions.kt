@@ -101,7 +101,8 @@ object Subscriptions {
                         idx = cand
                     }
                 }
-                if (idx == null) {
+                val found = idx
+            if (found == null) {
                     if (merged.size >= MAX_CHANNELS) continue
                     byNameKey[nameKey] = merged.size
                     if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, merged.size)
@@ -116,16 +117,16 @@ object Subscriptions {
                         )
                     )
                 } else {
-                    val cur = merged[idx]
-                    byNameKey.putIfAbsent(nameKey, idx)
-                    if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, idx)
+                    val cur = merged[found]
+                    byNameKey.putIfAbsent(nameKey, found)
+                    if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, found)
                     val uris = LineOrder.sorted(cur.uris + tv.uris)
                         .take(MAX_LINES_PER_CHANNEL)
-                    merged[idx] = cur.copy(
+                    merged[found] = cur.copy(
                         // 分组保原样：规范名条目的原分组优先，顺序保首现。
                         group = if (tv.group.isNotEmpty() &&
                             rawName == ChannelName.displayName(rawName) &&
-                            repRawNames[idx] != rawName) tv.group else cur.group,
+                            repRawNames[found] != rawName) tv.group else cur.group,
                         uris = uris,
                         logo = cur.logo.ifEmpty { tv.logo },
                         tvgId = cur.tvgId.ifEmpty { tv.tvgId },

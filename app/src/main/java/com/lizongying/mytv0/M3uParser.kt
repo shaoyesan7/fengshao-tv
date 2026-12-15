@@ -58,16 +58,17 @@ object M3uParser {
                     idx = cand
                 }
             }
-            if (idx == null) {
+            val found = idx
+            if (found == null) {
                 byNameKey[nameKey] = groups.size
                 if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, groups.size)
                 repNameKeys.add(nameKey)
                 repIdKeys.add(idKey)
                 groups.add(mutableListOf(ch))
             } else {
-                byNameKey.putIfAbsent(nameKey, idx)
-                if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, idx)
-                groups[idx].add(ch)
+                byNameKey.putIfAbsent(nameKey, found)
+                if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, found)
+                groups[found].add(ch)
             }
         }
 
