@@ -148,47 +148,30 @@ object MultiView {
     ): Boolean = height > degradeHeightLimit(count, lowEnd) &&
         lineIndex + 1 < lineCount && attempts < 2
 
-    /** Lines in try order starting at [start]: start, start+1, ..., wrap. */
-    fun lineOrder(start: Int, lineCount: Int): List<Int> =
-        if (lineCount <= 0) emptyList()
-        else (0 until lineCount).map { (start.coerceIn(0, lineCount - 1) + it) % lineCount }
-
-    /** Next line to try after an error / no-first-frame timeout; -1 = all
-     * lines tried. [attempts] = switches already made, so every line gets
-     * exactly one try: starting on backup line 1 of 3 goes 1 -> 2 -> 0.
-     * (1049 capped switches at 2, so with 3 lines the HD line 0 was never
-     * reached when both backups were dead.) */
+    /** Next line to try after a decode/playback error; -1 = give up.
+     * Wraps to line 0 once when degradation started on a backup line. */
     fun nextLineAfterError(lineIndex: Int, lineCount: Int, attempts: Int): Int = when {
-        lineCount <= 1 || attempts + 1 >= lineCount -> -1
-        else -> (lineIndex + 1) % lineCount
+        lineCount <= 1 || attempts >= 2 -> -1
+        lineIndex + 1 < lineCount -> lineIndex + 1
+        lineIndex > 0 -> 0
+        else -> -1
     }
 
-    /** No rendered first frame within this long = line is dead/hung or the
-     * decoder produced no picture (black cell, no error callback). */
-    fun firstFrameTimeoutMs(): Long = 8_000L
+    /** Stagger cell starts so decoders/network do not all init at once. */
+    fun startDelayMs(cell: Int): Long = cell.coerceAtLeast(0) * 500L
 
-    // In-cell status text: a black cell must always say what it is doing.
-    fun loadingText(title: String, line: Int, lineCount: Int): String =
-        "正在加载\n$title\n线路 ${line + 1}/$lineCount"
-
-    fun switchingText(reason: String, nextLine: Int, lineCount: Int): String =
-        "$reason\n换线路 ${nextLine + 1}/$lineCount 重试…"
-
-    fun failedText(title: String): String =
-        "$title 播放失败\n所有线路都试过了\nOK 选台，频道+/- 换台"
-
-    /** Stagger cell starts so decoders/network do not all init at once.
-     * 4-view staggers wider: N1 decoder init is slow and simultaneous
-     * starts left later cells black. */
-    fun startDelayMs(cell: Int, count: Int = 2): Long =
-        cell.coerceAtLeast(0) * if (count == 4) 800L else 700L
-
-    /** First no-frame timeout: rebind the surface once before switching
-     * lines. Field evidence: toggling 2->4 (which rebuilt surfaces) made
-     * cell 2 appear, so the stream/decoder were fine, the surface was
-     * stale. Rebinding mimics that without a layout switch. */
-    fun shouldRebindSurface(firstFrameRendered: Boolean, rebindUsed: Boolean): Boolean =
-        !firstFrameRendered && !rebindUsed
+    /** Delay before the automatic layout rebuild after picking a channel
+     * into a cell (1052). Field evidence on the N1 (1049): a cell picked
+     * into an already-built grid stayed black, but toggling 2->4 -- which
+     * rebuilds the whole grid and restarts every cell staggered -- made
+     * it appear; cells 3/4 picked afterwards stayed black the same way.
+     * So after a pick we automatically redo exactly what the toggle did
+     * (full rebuild, same count, channels preserved) instead of asking
+     * the user to toggle by hand. 1050/1051 tried finer-grained surface
+     * surgery and regressed to a single visible cell, hence back to the
+     * proven 1049 rebuild path. The short delay lets the picker close
+     * and the grid settle first, like the manual toggle did. */
+    fun autoRebuildDelayMs(): Long = 300L
 
     /** Spatial remote navigation in the 2-column grid, clamped at edges. */
     fun moveSelection(selected: Int, count: Int, dx: Int, dy: Int): Int {

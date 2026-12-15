@@ -194,27 +194,17 @@ class MultiViewTest {
         assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 2, 3, 0))
         assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 0, 3, 2))
         assertFalse(MultiView.shouldDegradeLine(2, false, 1080, 0, 2, 0))
-        // Error/no-frame fallback tries EVERY line once: backup start
-        // 1 -> 2 -> 0 (1049 capped at 2 switches, HD line never reached).
-        assertEquals(listOf(1, 2, 0), MultiView.lineOrder(1, 3))
-        assertEquals(2, MultiView.nextLineAfterError(1, 3, 0))
-        assertEquals(0, MultiView.nextLineAfterError(2, 3, 1))
-        assertEquals(-1, MultiView.nextLineAfterError(0, 3, 2))
+        // Error fallback: next line, wrap once from backup to line 0, then give up.
         assertEquals(1, MultiView.nextLineAfterError(0, 3, 0))
+        assertEquals(0, MultiView.nextLineAfterError(2, 3, 1))
         assertEquals(-1, MultiView.nextLineAfterError(0, 1, 0))
-        assertEquals(8_000L, MultiView.firstFrameTimeoutMs())
-        // Black cell always explains itself.
-        assertTrue(MultiView.loadingText("CCTV6", 1, 3).contains("线路 2/3"))
-        assertTrue(MultiView.switchingText("线路 2 8 秒无画面", 2, 3).contains("换线路 3/3"))
-        assertTrue(MultiView.failedText("CCTV6").contains("OK 选台"))
+        assertEquals(-1, MultiView.nextLineAfterError(0, 3, 2))
         // Staggered starts.
         assertEquals(0L, MultiView.startDelayMs(0))
-        assertEquals(700L, MultiView.startDelayMs(1, 2))
-        assertEquals(2400L, MultiView.startDelayMs(3, 4))
-        // No first frame: rebind surface once, then line failover.
-        assertTrue(MultiView.shouldRebindSurface(false, rebindUsed = false))
-        assertFalse(MultiView.shouldRebindSurface(false, rebindUsed = true))
-        assertFalse(MultiView.shouldRebindSurface(true, rebindUsed = false))
+        assertEquals(1500L, MultiView.startDelayMs(3))
+        // 1052: after a picker pick, auto-rebuild the layout (simulating
+        // the manual 2->4 toggle that made picked cells appear on N1).
+        assertEquals(300L, MultiView.autoRebuildDelayMs())
     }
 
     @Test
