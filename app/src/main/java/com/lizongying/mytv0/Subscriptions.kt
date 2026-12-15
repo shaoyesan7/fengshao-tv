@@ -100,14 +100,14 @@ object Subscriptions {
                         tv.copy(
                             name = ChannelName.displayName(rawName),
                             title = ChannelName.displayName(rawName),
-                            uris = tv.uris.distinct().take(MAX_LINES_PER_CHANNEL),
+                            uris = LineOrder.sorted(tv.uris).take(MAX_LINES_PER_CHANNEL),
                         )
                     )
                 } else {
                     val cur = merged[idx]
                     byNameKey.putIfAbsent(nameKey, idx)
                     if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, idx)
-                    val uris = (cur.uris + tv.uris).distinct()
+                    val uris = LineOrder.sorted(cur.uris + tv.uris)
                         .take(MAX_LINES_PER_CHANNEL)
                     merged[idx] = cur.copy(
                         uris = uris,

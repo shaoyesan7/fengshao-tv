@@ -23,6 +23,30 @@ class ChannelNameTest {
     }
 
     @Test
+    fun hdTelecomLineSortedFirst() {
+        // 旧标清线先到、高清新线后到，合并后高清必须排最前首选。
+        val oldSd = "http://10.255.128.136/PLTV/88888888/224/3221225682/" +
+            "10000100000000060000000000000219_0.smil/index.m3u8?fmt=ts2hls"
+        val newHd = "http://10.255.128.136/PLTV/88888888/224/3221226254/" +
+            "10000100000000060000000000801421_0.smil/index.m3u8?fmt=ts2hls"
+        val proxy = "http://example.com/live/liaoning-tiyu.m3u8"
+        assertEquals(listOf(newHd, oldSd, proxy),
+            LineOrder.sorted(listOf(proxy, oldSd, newHd)))
+        // 解析层同断言：表里旧线在前，合并条目第一条仍是高清线。
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="辽宁体育" group-title="☘️辽宁频道",辽宁体育
+            $oldSd
+            #EXTINF:-1 tvg-id="辽宁体育休闲" group-title="辽宁地方",辽宁体育
+            $newHd
+        """.trimIndent()
+        val channels = M3uParser.parse(m3u).channels
+        assertEquals(1, channels.size)
+        assertEquals(newHd, channels[0].uris.first())
+        assertEquals(oldSd, channels[0].uris[1])
+    }
+
+    @Test
     fun parserMergesDuplicatesAcrossGroups() {
         val m3u = """
             #EXTM3U

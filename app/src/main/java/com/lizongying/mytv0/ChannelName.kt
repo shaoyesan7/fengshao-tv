@@ -49,3 +49,34 @@ val n = normalize(raw)
 return ALIASES[n]?: raw.trim()
 }
 }
+
+/**
+ * 线路排序：合并后高清电信线排最前面、默认首选（用户定版）。
+ * 电信 PLTV 线优先；同为电信线时新段 ID（高清线，如 801421）
+ * 排在旧段 ID（标清线，如 000219）前面；组播/特殊协议垫底。
+ * 同分保持原到达顺序（稳定排序）。
+ */
+object LineOrder {
+
+    fun priority(url: String): Int {
+        val u = url.lowercase()
+        var score = 0
+        if (u.contains("10.255.128.136")) score += 100
+        if (u.contains("/pltv/")) score += 50
+        // 电信 PLTV 地址里的频道数字 ID：新高清段远大于旧标清段。
+        // 长数字串末 6 位即频道段号（801421 高清 / 000219 标清）。
+        val id = Regex("""(\d{6,})_0\.smil""").find(u)?.groupValues?.get(1)
+            ?.takeLast(6)?.toLongOrNull() ?: 0L
+        score += when {
+            id >= 400_000L -> 30
+            id >= 100_000L -> 20
+            id > 0L -> 10
+            else -> 0
+        }
+        if (u.startsWith("rtp://") || u.startsWith("udp://")) score -= 50
+        return score
+    }
+
+    fun sorted(uris: List<String>): List<String> =
+        uris.distinct().sortedByDescending { priority(it) }
+}

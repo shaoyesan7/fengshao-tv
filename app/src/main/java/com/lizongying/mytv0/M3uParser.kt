@@ -109,7 +109,7 @@ object M3uParser {
         for (tvs in groups) {
             // 同组同名多条不同 URL 全保留为多线路（新线在前）；
             // 只去掉完全重复的 URL，保序。
-            val uris = tvs.map { t -> t.uris }.flatten().distinct()
+            val uris = LineOrder.sorted(tvs.map { t -> t.uris }.flatten())
             val t0 = tvs[0]
             val withCatchup = tvs.firstOrNull { it.catchupSource.isNotEmpty() }
             val display = ChannelName.displayName(t0.name.ifEmpty { t0.title })
