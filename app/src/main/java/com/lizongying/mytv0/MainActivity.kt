@@ -25,6 +25,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import com.lizongying.mytv0.databinding.SettingsWebBinding
+import com.lizongying.mytv0.models.TVModel
 import java.util.Locale
 import kotlin.math.abs
 
@@ -227,8 +228,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Models already observed. watch() runs on every group change;
+    // re-observing all ~2000 channels each time stacked observers
+    // and replayed every like value (2000 SP writes + favorites
+    // churn on Main) -- a freeze/kill on weak TV boxes.
+    private val watchedModels: MutableSet<TVModel> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
     private fun watch() {
-        viewModel.listModel.forEach { tvModel ->
+        viewModel.listModel.filter { watchedModels.add(it) }.forEach { tvModel ->
             tvModel.errInfo.observe(this) { _ ->
 
                 if (tvModel.errInfo.value != null
@@ -268,7 +276,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            var likeSeen = false
             tvModel.like.observe(this) { _ ->
+                // First emission is the stored state, already
+                // applied in bulk by applyChannels; only react
+                // to real toggles after that.
+                if (!likeSeen) {
+                    likeSeen = true
+                    return@observe
+                }
                 if (tvModel.like.value != null && tvModel.tv.id != -1) {
                     val liked = tvModel.like.value as Boolean
                     if (liked) {

@@ -79,6 +79,10 @@ class MainViewModel : ViewModel() {
     }
 
     private var epgJob: kotlinx.coroutines.Job? = null
+    private var initJob: kotlinx.coroutines.Job? = null
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    private var refreshPending = false
+    private var preloadJob: kotlinx.coroutines.Job? = null
     private var lastEpgSuccessMs = 0L
     private var lastEpgCandidates: List<String> = emptyList()
 
@@ -119,14 +123,18 @@ class MainViewModel : ViewModel() {
                 System.currentTimeMillis(), lastEpgSuccessMs, EPG_MIN_INTERVAL_MS
             )
         ) {
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
+                initJob?.join()
                 if (::cacheEPG.isInitialized && cacheEPG.exists()) {
-                    readEPG(withContext(Dispatchers.IO) { cacheEPG.readText() })
+                    readEPG(cacheEPG.readText())
                 }
             }
             return
         }
-        epgJob = viewModelScope.launch {
+        // IO: merging/trimming ~260k programmes on Main froze weak
+        // TV boxes (N1) for seconds and got the app killed.
+        epgJob = viewModelScope.launch(Dispatchers.IO) {
+            initJob?.join()
             // Fetch every feed in parallel; one dead feed must not
             // block the rest. Results merge into a single guide.
             val parsed = coroutineScope {
@@ -181,12 +189,31 @@ class MainViewModel : ViewModel() {
      * that fails is skipped; if all fail the cached table stays.
      */
     fun refreshSubscriptions(silent: Boolean = false) {
+        if (refreshJob?.isActive == true) {
+            // Queue one follow-up so a source added mid-refresh
+            // is not silently dropped.
+            if (!refreshPending) {
+                refreshPending = true
+                viewModelScope.launch {
+                    refreshJob?.join()
+                    refreshPending = false
+                    refreshSubscriptions(silent)
+                }
+            }
+            return
+        }
         val subs = sources.sourcesValue.filter { it.enabled && it.uri.startsWith("http") }
         if (subs.isEmpty()) {
             updateEPG()
             return
         }
-        viewModelScope.launch {
+        // IO end to end (fetch/parse/merge/serialise/write cache);
+        // Main only swaps the finished models in. Doing merge +
+        // gson + file write on Main froze/killed the app on N1
+        // when the big 8510 table (~2000 channels) was imported.
+        refreshJob = viewModelScope.launch(Dispatchers.IO) {
+          try {
+            initJob?.join()
             val results = coroutineScope {
                 subs.map { sub ->
                     async(Dispatchers.IO) {
@@ -202,23 +229,31 @@ class MainViewModel : ViewModel() {
             }
             if (results.isEmpty()) {
                 Log.e(TAG, "all subscriptions failed, keeping cached channels")
-                if (!silent) R.string.channel_request_error.showToast()
+                if (!silent) withContext(Dispatchers.Main) {
+                    R.string.channel_request_error.showToast()
+                }
                 updateEPG()
                 return@launch
             }
             val merged = Subscriptions.mergeChannels(results.map { it.first })
             playlistEpgUrls = results.mapNotNull { it.second }
                 .flatMap { Subscriptions.splitUrls(it) }.distinct()
-            withContext(Dispatchers.Main) {
-                if (applyChannels(merged)) {
-                    writeChannelsCache(gson.toJson(merged, typeTvList))
-                    if (!silent) {
-                        _channelsOk.value = true
-                        R.string.channel_import_success.showToast()
-                    }
+            val cacheJson = gson.toJson(merged, typeTvList)
+            val applied = withContext(Dispatchers.Main) { applyChannels(merged) }
+            if (applied) {
+                writeChannelsCache(cacheJson)
+                if (!silent) withContext(Dispatchers.Main) {
+                    _channelsOk.value = true
+                    R.string.channel_import_success.showToast()
                 }
             }
             updateEPG()
+          } catch (e: Exception) {
+            Log.e(TAG, "refreshSubscriptions", e)
+            if (!silent) withContext(Dispatchers.Main) {
+                R.string.channel_request_error.showToast()
+            }
+          }
         }
     }
 
@@ -348,6 +383,7 @@ class MainViewModel : ViewModel() {
     }
 
     fun init(context: Context) {
+        if (initJob != null) return
         val application = context.applicationContext as MyTVApplication
         imageHelper = application.imageHelper
 
@@ -356,54 +392,60 @@ class MainViewModel : ViewModel() {
 
         appDirectory = context.filesDir
         cacheFile = File(appDirectory, CACHE_FILE_NAME)
-        if (!cacheFile!!.exists()) {
-            cacheFile!!.createNewFile()
-        }
-
-        cacheChannels = getCache()
-
-        if (cacheChannels.isEmpty()) {
-            Log.i(TAG, "cacheChannels isEmpty")
-            cacheChannels =
-                context.resources.openRawResource(DEFAULT_CHANNELS_FILE).bufferedReader()
-                    .use { it.readText() }
-        }
-
-        Log.i(TAG, "cacheChannels $cacheFile $cacheChannels")
-
-        try {
-            str2Channels(cacheChannels)
-        } catch (e: Exception) {
-            Log.e(TAG, "init", e)
-            cacheFile!!.deleteOnExit()
-            R.string.channel_read_error.showToast()
-        }
-
         // File handle up front: a network guide fetch finishing before
         // the cache coroutine ran used to die on the lateinit write.
         cacheEPG = File(appDirectory, CACHE_EPG)
-        viewModelScope.launch {
-            if (!cacheEPG.exists()) {
-                withContext(Dispatchers.IO) { cacheEPG.createNewFile() }
-            } else {
-                Log.i(TAG, "cacheEPG exists")
-                val cached = withContext(Dispatchers.IO) { cacheEPG.readText() }
-                if (readEPG(cached)) {
-                    Log.i(TAG, "cacheEPG success")
-                } else {
-                    Log.i(TAG, "cacheEPG failure")
+        initialized = true
+
+        // Reading + parsing + merging the cached table (~2000
+        // channels) on Main froze weak TV boxes at startup; do it
+        // on IO and only swap models in on Main. Order/groups of
+        // the table itself are untouched.
+        initJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (!cacheFile!!.exists()) cacheFile!!.createNewFile()
+                cacheChannels = getCache()
+                if (cacheChannels.isEmpty()) {
+                    Log.i(TAG, "cacheChannels isEmpty")
+                    cacheChannels =
+                        context.resources.openRawResource(DEFAULT_CHANNELS_FILE)
+                            .bufferedReader().use { it.readText() }
+                }
+                Log.i(TAG, "cacheChannels bytes=${cacheChannels.length}")
+                val prepared = prepareChannels(cacheChannels)
+                if (prepared != null) {
+                    playlistEpgUrls = prepared.second
+                    withContext(Dispatchers.Main) {
+                        applyChannels(prepared.first, cacheChannels)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "init", e)
+                withContext(Dispatchers.Main) {
+                    R.string.channel_read_error.showToast()
                 }
             }
+            try {
+                if (!cacheEPG.exists()) {
+                    cacheEPG.createNewFile()
+                } else {
+                    Log.i(TAG, "cacheEPG exists")
+                    if (readEPG(cacheEPG.readText())) {
+                        Log.i(TAG, "cacheEPG success")
+                    } else {
+                        Log.i(TAG, "cacheEPG failure")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "init epg cache", e)
+            }
+            withContext(Dispatchers.Main) { _channelsOk.value = true }
             // Cached guide is on screen; now refresh it in the
             // background on every startup, whatever the subscription
             // auto-load switch says. Failure keeps the cache.
             updateEPG()
             enforceCacheBudget()
         }
-
-        initialized = true
-
-        _channelsOk.value = true
     }
 
     suspend fun preloadLogo() {
@@ -412,6 +454,7 @@ class MainViewModel : ViewModel() {
             return
         }
 
+        var done = 0
         for (tvModel in listModel.take(Subscriptions.LOGO_MAX_COUNT)) {
             var name = tvModel.tv.name
             if (name.isEmpty()) {
@@ -426,11 +469,12 @@ class MainViewModel : ViewModel() {
                 urls = (getUrls(url) + urls).distinct()
             }
 
-            imageHelper.preloadImage(
-                name,
-                urls,
-            )
+            // evict=false: scanning/stat-ing the whole logo dir
+            // after every single download is O(n^2) disk work.
+            imageHelper.preloadImage(name, urls, evict = false)
+            if (++done % 50 == 0) imageHelper.evictOverBudget()
         }
+        imageHelper.evictOverBudget()
     }
 
     /** Download + parse one EPG feed (gzip aware). Null on any failure. */
@@ -573,14 +617,24 @@ class MainViewModel : ViewModel() {
     }
 
     fun reset(context: Context) {
-        val str = context.resources.openRawResource(DEFAULT_CHANNELS_FILE).bufferedReader()
-            .use { it.readText() }
-
-        try {
-            str2Channels(str)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            R.string.channel_read_error.showToast()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val str = context.resources
+                    .openRawResource(DEFAULT_CHANNELS_FILE).bufferedReader()
+                    .use { it.readText() }
+                val prepared = prepareChannels(str)
+                if (prepared != null) {
+                    playlistEpgUrls = prepared.second
+                    withContext(Dispatchers.Main) {
+                        applyChannels(prepared.first, str)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "reset", e)
+                withContext(Dispatchers.Main) {
+                    R.string.channel_read_error.showToast()
+                }
+            }
         }
     }
 
@@ -588,14 +642,16 @@ class MainViewModel : ViewModel() {
         if (uri.scheme == "file") {
             val file = uri.toFile()
             Log.i(TAG, "file $file")
-            val str = if (file.exists()) {
-                file.readText()
-            } else {
-                R.string.file_not_exist.showToast()
-                return
+            viewModelScope.launch(Dispatchers.IO) {
+                val str = if (file.exists()) file.readText() else null
+                if (str == null) {
+                    withContext(Dispatchers.Main) {
+                        R.string.file_not_exist.showToast()
+                    }
+                } else {
+                    tryStr2Channels(str, file, uri.toString(), id)
+                }
             }
-
-            tryStr2Channels(str, file, uri.toString(), id)
         } else {
             viewModelScope.launch {
                 importFromUrl(uri.toString(), id)
@@ -606,29 +662,49 @@ class MainViewModel : ViewModel() {
     fun tryStr2Channels(
         str: String, file: File?, url: String, id: String = "", silent: Boolean = false
     ) {
-        try {
-            if (str2Channels(str)) {
-                writeChannelsCache(
-                    gson.toJson(listModel.map { it.tv }, typeTvList)
-                )
-                if (url.isNotEmpty()) {
-                    sources.addSource(Source(id = id.ifEmpty { null }, uri = url))
+        // Parse/merge/serialise/write on IO; Main only applies.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                initJob?.join()
+                if (initialized && str == cacheChannels) {
+                    Log.w(TAG, "same channels")
+                    return@launch
                 }
-                // Silent background refresh must not re-fire channelsOk:
-                // its observer re-readies the playing channel.
-                if (!silent) {
-                    _channelsOk.value = true
-                    R.string.channel_import_success.showToast()
+                val prepared = prepareChannels(str)
+                if (prepared == null) {
+                    if (!silent) withContext(Dispatchers.Main) {
+                        R.string.channel_import_error.showToast()
+                    }
+                    Log.w(TAG, "channel import error")
+                    return@launch
                 }
-                Log.i(TAG, "channel import success")
-            } else {
-                if (!silent) R.string.channel_import_error.showToast()
-                Log.w(TAG, "channel import error")
+                playlistEpgUrls = prepared.second
+                val cacheJson = gson.toJson(prepared.first, typeTvList)
+                val applied = withContext(Dispatchers.Main) {
+                    applyChannels(prepared.first, str)
+                }
+                if (applied) {
+                    writeChannelsCache(cacheJson)
+                    if (url.isNotEmpty()) withContext(Dispatchers.Main) {
+                        sources.addSource(Source(id = id.ifEmpty { null }, uri = url))
+                    }
+                    // Silent background refresh must not re-fire
+                    // channelsOk: its observer re-readies playback.
+                    if (!silent) withContext(Dispatchers.Main) {
+                        _channelsOk.value = true
+                        R.string.channel_import_success.showToast()
+                    }
+                    Log.i(TAG, "channel import success")
+                } else if (!silent) withContext(Dispatchers.Main) {
+                    R.string.channel_import_error.showToast()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "tryStr2Channels", e)
+                file?.deleteOnExit()
+                if (!silent) withContext(Dispatchers.Main) {
+                    R.string.channel_read_error.showToast()
+                }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "tryStr2Channels", e)
-            file?.deleteOnExit()
-            if (!silent) R.string.channel_read_error.showToast()
         }
     }
 
@@ -647,7 +723,7 @@ class MainViewModel : ViewModel() {
             '[' -> {
                 try {
                     list = gson.fromJson(string, typeTvList)
-                    Log.i(TAG, "导入频道 ${list.size} $list")
+                    Log.i(TAG, "导入频道 ${list.size}")
                 } catch (e: Exception) {
                     Log.e(TAG, "str2Channels", e)
                     return null
@@ -657,7 +733,7 @@ class MainViewModel : ViewModel() {
                 val parsed = M3uParser.parse(string)
                 epg = parsed.epgUrl
                 list = parsed.channels
-                Log.i(TAG, "导入频道 ${list.size} $list")
+                Log.i(TAG, "导入频道 ${list.size}")
             }
             else -> {
                 val lines = string.lines()
@@ -707,7 +783,6 @@ class MainViewModel : ViewModel() {
                     l.add(tv)
                 }
                 list = l
-                Log.d(TAG, "导入频道 $list")
                 Log.i(TAG, "导入频道 ${list.size}")
             }
         }
@@ -721,16 +796,12 @@ class MainViewModel : ViewModel() {
         return if (list.isEmpty()) null else list to epg
     }
 
-    private fun str2Channels(str: String): Boolean {
-        if (initialized && str == cacheChannels) {
-            Log.w(TAG, "same channels")
-            return true
-        }
-        val parsed = parseChannels(str) ?: return false
-        parsed.second?.takeIf { it.isNotEmpty() }?.let {
-            playlistEpgUrls = Subscriptions.splitUrls(it)
-        }
-        return applyChannels(Subscriptions.mergeChannels(listOf(parsed.first)), str)
+    /** Parse + merge only (IO-safe); caller applies on Main. */
+    private fun prepareChannels(str: String): Pair<List<TV>, List<String>>? {
+        val parsed = parseChannels(str) ?: return null
+        val epgUrls = parsed.second?.takeIf { it.isNotEmpty() }
+            ?.let { Subscriptions.splitUrls(it) } ?: playlistEpgUrls
+        return Subscriptions.mergeChannels(listOf(parsed.first)) to epgUrls
     }
 
     /** Rebuild channel models from a (merged) channel list. */
@@ -758,6 +829,9 @@ class MainViewModel : ViewModel() {
             map[v.group]?.add(TVModel(v))
         }
 
+        // One liked-set snapshot: SP.getLike copies the whole
+        // string set per call, x2000 channels on Main.
+        val likedIds = SP.likedIds()
         val listModelNew: MutableList<TVModel> = mutableListOf()
         var groupIndex = 2
         var id = 0
@@ -765,13 +839,14 @@ class MainViewModel : ViewModel() {
             val listTVModel = TVListModel(k.ifEmpty { "未知" }, groupIndex)
             for ((listIndex, v1) in v.withIndex()) {
                 v1.tv.id = id
-                v1.setLike(SP.getLike(id))
+                v1.setLike(id in likedIds)
                 v1.setGroupIndex(groupIndex)
                 v1.listIndex = listIndex
-                listTVModel.addTVModel(v1)
                 listModelNew.add(v1)
                 id++
             }
+            // Bulk set: addTVModel copies the list every call.
+            listTVModel.setTVListModel(v)
             groupModel.addTVListModel(listTVModel)
             groupIndex++
         }
@@ -780,6 +855,11 @@ class MainViewModel : ViewModel() {
 
         // 全部频道
         groupModel.tvGroupValue[1].setTVListModel(listModel)
+        // 收藏 bulk-built here; the like observer must not replay
+        // the initial value of every channel (see MainActivity).
+        groupModel.tvGroupValue[0].setTVListModel(
+            listModelNew.filter { it.tv.id in likedIds }
+        )
 
         val restored = playingBefore?.let { playing ->
             val idx = PlayingChannel.findIndex(
@@ -810,8 +890,15 @@ class MainViewModel : ViewModel() {
 
         groupModel.setChange()
 
-        viewModelScope.launch {
-            preloadLogo()
+        // Logo preload on IO, previous run cancelled: stacking a
+        // fresh 800-download loop per refresh starved weak boxes.
+        preloadJob?.cancel()
+        preloadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                preloadLogo()
+            } catch (e: Exception) {
+                Log.e(TAG, "preloadLogo", e)
+            }
         }
 
         return true

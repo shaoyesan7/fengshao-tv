@@ -62,6 +62,7 @@ class ImageHelper(private val context: Context) {
     suspend fun preloadImage(
         key: String,
         urlList: List<String>,
+        evict: Boolean = true,
     ) {
         val file = files[key]
         if (file != null) {
@@ -78,7 +79,7 @@ class ImageHelper(private val context: Context) {
             val file = File(cacheDir, "$LOGO/$key")
             if (downloadImage(url, file)) {
                 files[file.name] = file
-                evictOverBudget()
+                if (evict) evictOverBudget()
                 break
             }
         }

@@ -225,4 +225,39 @@ class SubscriptionsTest {
             Subscriptions.subscriptionEpgUrls(subs)
         )
     }
+
+    @Test
+    fun largeTableMergeAndEpgTrim() {
+        // 8510-scale table (~2000 channels, backup line each) plus a
+        // full guide: merge/trim must stay correct at this size --
+        // this work now runs on IO, never on Main (N1 freeze fix).
+        val main = (1..2000).map { i ->
+            tv("频道$i", "分组${i % 30}", "http://a/$i", tvgId = "频道$i")
+        }
+        val backup = (1..2000).map { i ->
+            tv("频道$i", "分组${i % 30}", "http://b/$i", tvgId = "频道$i")
+        }
+        val merged = Subscriptions.mergeChannels(listOf(main, backup))
+        assertEquals(2000, merged.size)
+        assertTrue(merged.all { it.uris.size == 2 })
+        assertEquals("频道1", merged.first().name)
+        assertEquals("频道2000", merged.last().name)
+
+        val now = 1_700_000_000L
+        val feed = (1..1000).associate { c ->
+            "频道$c" to (0 until 200).map { k ->
+                val begin = (now - 6 * 86400 + k * 3600).toInt()
+                EPG("节目$k", begin, begin + 3600)
+            }
+        }
+        val guide = Subscriptions.trimEpgToBudget(
+            Subscriptions.mergeEpg(listOf(feed), now), now
+        )
+        assertEquals(1000, guide.size)
+        assertTrue(guide.values.all { it.isNotEmpty() })
+        assertTrue(
+            Subscriptions.estimateEpgBytes(guide) <=
+                Subscriptions.EPG_CAP + 1000 * 64
+        )
+    }
 }

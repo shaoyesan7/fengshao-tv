@@ -202,6 +202,10 @@ object SP {
         get() = sp.getBoolean(KEY_SOFT_DECODE, DEFAULT_SOFT_DECODE)
         set(value) = sp.edit().putBoolean(KEY_SOFT_DECODE, value).apply()
 
+    fun likedIds(): Set<Int> =
+        sp.getStringSet(KEY_LIKE, emptySet())
+            ?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
+
     fun getLike(id: Int): Boolean {
         val stringSet = sp.getStringSet(KEY_LIKE, emptySet())
         return stringSet?.contains(id.toString()) ?: false
