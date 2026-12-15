@@ -430,8 +430,18 @@ class MainViewModel : ViewModel() {
                 val numRegex = Regex("""tvg-chno="([^"]+)"""")
                 val epgRegex = Regex("""x-tvg-url="([^"]+)"""")
                 val groupRegex = Regex("""group-title="([^"]+)"""")
-                val catchupRegex = Regex("""catchup="([^"]+)"""")
-                val catchupSourceRegex = Regex("""catchup-source="([^"]+)"""")
+                // 属性值兼容双引号/单引号、等号两侧空格；catchup 的正则
+                // 要求引号紧跟等号，不会误抓 catchup-source/catchup-days。
+                val catchupRegex = Regex("""catchup\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+                val catchupSourceRegex =
+                    Regex("""catchup-source\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+                fun attr(regex: Regex, line: String): String =
+                    regex.find(line)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+                        ?.trim() ?: ""
+                // #EXTM3U 头部全局 catchup 模板（fanmingming/aptv 等源只有
+                // 头部一份，频道行不带），频道没写时继承。
+                var headerCatchup = ""
+                var headerCatchupSource = ""
 
                 val l = mutableListOf<TV>()
                 val tvMap = mutableMapOf<String, List<TV>>()
@@ -444,6 +454,8 @@ class MainViewModel : ViewModel() {
                     }
                     if (trimmedLine.startsWith("#EXTM3U")) {
                         epgUrl = epgRegex.find(trimmedLine)?.groupValues?.get(1)?.trim()
+                        headerCatchup = attr(catchupRegex, trimmedLine)
+                        headerCatchupSource = attr(catchupSourceRegex, trimmedLine)
                     } else if (trimmedLine.startsWith("#EXTINF")) {
                         val key = tv.group + tv.name
                         if (key.isNotEmpty()) {
@@ -459,9 +471,9 @@ class MainViewModel : ViewModel() {
                         tv.number =
                             numRegex.find(info.first())?.groupValues?.get(1)?.trim()?.toInt() ?: -1
                         tv.group = groupRegex.find(trimmedLine)?.groupValues?.get(1)?.trim() ?: ""
-                        tv.catchup = catchupRegex.find(trimmedLine)?.groupValues?.get(1)?.trim() ?: ""
+                        tv.catchup = attr(catchupRegex, trimmedLine).ifEmpty { headerCatchup }
                         tv.catchupSource =
-                            catchupSourceRegex.find(trimmedLine)?.groupValues?.get(1)?.trim() ?: ""
+                            attr(catchupSourceRegex, trimmedLine).ifEmpty { headerCatchupSource }
                     } else if (trimmedLine.startsWith("#EXTVLCOPT:http-")) {
                         val keyValue =
                             trimmedLine.substringAfter("#EXTVLCOPT:http-").split("=", limit = 2)

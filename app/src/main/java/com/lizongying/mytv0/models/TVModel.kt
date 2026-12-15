@@ -79,24 +79,45 @@ class TVModel(var tv: TV) : ViewModel() {
         private set
 
     val isCatchup: Boolean get() = catchupUrl != null
-    val hasCatchup: Boolean get() = tv.catchupSource.isNotEmpty() && tv.uris.isNotEmpty()
+    val hasCatchup: Boolean
+        get() = tv.uris.isNotEmpty() &&
+            (tv.catchupSource.isNotEmpty() || tv.uris.any { Catchup.looksLikePltv(it) })
 
-    fun playCatchup(epg: EPG): Boolean {
-        val live = tv.uris.firstOrNull() ?: return false
-        val url = try {
-            Catchup.buildUrl(
-                live, tv.catchup, tv.catchupSource,
-                epg.beginTime.toLong(), epg.endTime.toLong()
-            )
-        } catch (_: Exception) {
-            null
-        } ?: return false
-        val scheme = Uri.parse(url).scheme?.lowercase()
-        if (scheme !in listOf("http", "https", "rtsp", "rtmp")) return false
-        catchupUrl = url
-        catchupTitle = epg.title
-        setReady(keepCatchup = true)
-        return true
+    /** 成功返回 null；失败返回可直接 Toast 的原因。 */
+    fun playCatchup(epg: EPG): String? {
+        if (tv.uris.isEmpty()) return "频道没有播放地址"
+        // 候选直播地址：当前在播的那条优先，其次 PLTV/TVOD 特征的，
+        // 再其次 http/rtsp 的。合并多源后 uris[0] 可能不是带回看的那条
+        // （甚至是 udp/rtp 组播），只拿第一条拼会误杀。
+        val current = tv.uris.getOrNull(videoIndexValue)
+        val candidates = (listOfNotNull(current) + tv.uris).distinct()
+            .sortedByDescending { Catchup.looksLikePltv(it) }
+        var lastError = "回看地址生成失败"
+        for (live in candidates) {
+            val result = try {
+                Catchup.build(
+                    live, tv.catchup, tv.catchupSource,
+                    epg.beginTime.toLong(), epg.endTime.toLong()
+                )
+            } catch (_: Exception) {
+                Catchup.Result(null, "回看地址生成失败")
+            }
+            val url = result.url
+            if (url == null) {
+                lastError = result.error.ifEmpty { lastError }
+                continue
+            }
+            val scheme = Uri.parse(url).scheme?.lowercase()
+            if (scheme !in listOf("http", "https", "rtsp", "rtmp")) {
+                lastError = "回看地址协议不支持（${scheme ?: "无"}）"
+                continue
+            }
+            catchupUrl = url
+            catchupTitle = epg.title
+            setReady(keepCatchup = true)
+            return null
+        }
+        return lastError
     }
 
     fun playLive() {
