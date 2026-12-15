@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     private val delayHideSetting = 3 * 60 * 1000L
 
     private var doubleBackToExitPressedOnce = false
+    // Guards delayed multi-view enter/exit actions against rapid toggling.
+    private var multiTransition = 0
 
     private lateinit var gestureDetector: GestureDetector
 
@@ -462,31 +464,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun enterMultiView() {
+        if (multiViewFragment.active) return
         hideQuickBar()
         hideFragment(settingFragment)
         hideFragment(menuFragment)
         hideFragment(programFragment)
+        // Release (not pause) the main player and hide its surface first:
+        // on the N1 a paused main player holds a hardware decoder and its
+        // SurfaceView, which blacked/froze the multi-view cells.
+        playerFragment.releaseForMultiView()
+        hideFragment(playerFragment)
         showFragment(multiViewFragment)
-        // Fragment transaction is async; start after it is attached.
-        window.decorView.post {
-            playerFragment.pausePlayback()
+        val token = ++multiTransition
+        // Give the decoder a moment to actually free before cells init.
+        window.decorView.postDelayed({
+            if (token != multiTransition) return@postDelayed
             multiViewFragment.start()
-            "多画面：OK选台，长按OK全屏，上下换台，右上角按钮或菜单键切2/4，退出按钮或返回退出".showToast()
-        }
+            "多画面：方向键选格，OK选台，长按OK全屏，频道+/-换台，菜单键或右上角按钮切2/4，返回退出".showToast()
+        }, 300)
     }
 
     /** Exit multi-view; channelIndex >= 0 plays that channel fullscreen. */
     fun exitMultiView(channelIndex: Int = -1) {
+        multiTransition++
+        val token = multiTransition
         multiViewFragment.stop()
         hideFragment(multiViewFragment)
-        // Post so cell players finish releasing decoders before main resumes.
-        window.decorView.post {
+        showFragment(playerFragment)
+        // Post so cell players finish releasing decoders before the main
+        // player is recreated (it was fully released on entry).
+        window.decorView.postDelayed({
+            if (token != multiTransition) return@postDelayed
             if (channelIndex >= 0) {
+                playerFragment.ensurePlayer()
                 play(channelIndex)
             } else {
                 playerFragment.resumePlayback()
             }
-        }
+        }, 300)
     }
 
     private fun panelVisible(): Boolean =
@@ -787,7 +802,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (multiViewFragment.active) {
+        if (multiViewFragment.active || multiTransition % 2 == 1) {
             if (multiViewFragment.pickerOpen) multiViewFragment.closePicker()
             else exitMultiView()
             return
@@ -924,17 +939,21 @@ class MainActivity : AppCompatActivity() {
                     multiViewFragment.openPicker()
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                // DPAD moves between cells (and up/right to the corner
+                // buttons); channel keys change the selected cell's channel.
+                // Up/down used to change channel, which made the bottom row
+                // and the buttons unreachable by remote in 4-view.
+                KeyEvent.KEYCODE_DPAD_UP -> { multiViewFragment.moveFocus(0, -1); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { multiViewFragment.moveFocus(0, 1); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { multiViewFragment.moveFocus(-1, 0); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { multiViewFragment.moveFocus(1, 0); return true }
+                KeyEvent.KEYCODE_CHANNEL_UP -> {
                     multiViewFragment.changeChannel(-1)
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                     multiViewFragment.changeChannel(1)
                     return true
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    // Let Android focus search move between cells.
-                    return false
                 }
             }
         }
@@ -1084,6 +1103,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
+            multiViewFragment.touchBarFocused &&
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
+        ) {
+            if (event?.repeatCount == 0) multiViewFragment.clickFocusedButton()
+            return true
+        }
+        if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
             (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
         ) {
             if (event?.repeatCount == 0) {
@@ -1111,6 +1137,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (multiViewFragment.active && multiViewFragment.touchBarFocused &&
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
+        ) {
+            return true // already activated on key-down
+        }
         if (multiViewFragment.active && !multiViewFragment.pickerOpen &&
             (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER)
         ) {

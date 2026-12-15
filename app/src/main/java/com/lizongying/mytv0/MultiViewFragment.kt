@@ -1,6 +1,8 @@
 package com.lizongying.mytv0
 
 import MainViewModel
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -17,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.annotation.OptIn
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -35,7 +38,14 @@ import com.lizongying.mytv0.models.TVModel
  * selected cell (or remote OK) to open the channel picker for that cell,
  * double-tap / long-press OK goes fullscreen; up/down changes the selected
  * cell's channel; back closes the picker first, then exits to single view.
- * Each cell caps video at 720p with small buffers to survive the N1 (2GB).
+ * N1 (2GB) survival rules, learned the hard way (1048): the main player is
+ * fully released before entering (a paused main player still holds a hardware
+ * decoder, so cell 2 got none and stayed black while cell 0 froze); each cell
+ * uses its own TextureView (multiple SurfaceViews punch holes in each other
+ * on Android 7.1/Amlogic); low-end boxes start cells on the backup SD line
+ * and degrade further if a line still comes in above the height limit, since
+ * single-rendition 1080p sources ignore track-selector size caps; cell starts
+ * are staggered; non-selected cells have their audio track disabled.
  */
 class MultiViewFragment : Fragment() {
 
@@ -48,10 +58,17 @@ class MultiViewFragment : Fragment() {
     private var pickerHeader: TextView? = null
     private var touchBar: LinearLayout? = null
     private var toggleButton: TextView? = null
+    private var exitButton: TextView? = null
     private var pickerGroupIndex = 0
     private var pendingPicker: Runnable? = null
     private var state: MultiView.State? = null
     private val players = mutableListOf<ExoPlayer?>()
+    private val playerViews = mutableListOf<PlayerView>()
+    private val trackSelectors = mutableListOf<DefaultTrackSelector?>()
+    private val cellLines = mutableListOf<Int>()
+    private val cellAttempts = mutableListOf<Int>()
+    private val cellAudioOn = mutableListOf<Boolean>()
+    private var generation = 0
     private val cellViews = mutableListOf<FrameLayout>()
     private val titleViews = mutableListOf<TextView>()
     private val cellResolutions = mutableListOf<String>()
@@ -85,7 +102,8 @@ class MultiViewFragment : Fragment() {
     /**
      * Corner touch buttons (top-end, semi-transparent): toggle 2/4 and exit.
      * Phones have no menu/back keys in landscape, so these must be tappable.
-     * Not focusable: remote focus stays on the cells, menu key still works.
+     * Focusable so a TV remote can reach them (right/up from the top row);
+     * MainActivity routes DPAD/OK here while a button holds focus.
      */
     private fun buildTouchBar(): LinearLayout {
         val ctx = requireContext()
@@ -95,13 +113,15 @@ class MultiViewFragment : Fragment() {
             setTextColor(Color.WHITE)
             textSize = 14f
             gravity = Gravity.CENTER
-            isFocusable = false
+            isFocusable = true
             isClickable = true
-            background = GradientDrawable().apply {
-                setColor(0x99000000.toInt())
+            fun bg(focused: Boolean) = GradientDrawable().apply {
+                setColor(if (focused) 0xFF00897B.toInt() else 0x99000000.toInt())
                 cornerRadius = 8 * density
-                setStroke((1 * density).toInt(), 0xFF00BFA5.toInt())
+                setStroke(((if (focused) 3 else 1) * density).toInt(), 0xFF00BFA5.toInt())
             }
+            background = bg(false)
+            setOnFocusChangeListener { v, hasFocus -> v.background = bg(hasFocus) }
             val h = (14 * density).toInt()
             val v = (8 * density).toInt()
             setPadding(h, v, h, v)
@@ -113,7 +133,7 @@ class MultiViewFragment : Fragment() {
         toggleButton = button(MultiView.toggleLabel(SP.multiCount)) {
             if (!pickerOpen) toggleCount()
         }
-        val exitButton = button("退出") {
+        exitButton = button("退出") {
             if (!pickerOpen) (activity as? MainActivity)?.exitMultiView()
         }
         return LinearLayout(ctx).apply {
@@ -127,6 +147,7 @@ class MultiViewFragment : Fragment() {
             }
             addView(toggleButton)
             addView(exitButton)
+            elevation = 8 * density
             visibility = View.GONE
         }.also { touchBar = it }
     }
@@ -155,34 +176,53 @@ class MultiViewFragment : Fragment() {
 
     fun stop() {
         active = false
+        generation++
         cancelPendingPicker()
         state?.closePicker()
         pickerPanel?.visibility = View.GONE
         touchBar?.visibility = View.GONE
         releasePlayers()
         grid?.removeAllViews()
+        playerViews.clear()
         cellViews.clear()
         titleViews.clear()
         cellResolutions.clear()
     }
 
     private fun releasePlayers() {
-        // Stop and clear before release so decoders/audio are handed back
-        // to the main player before it resumes.
+        // Detach surfaces first, then stop/clear/release so decoders are
+        // handed back before the main player is recreated on exit.
+        playerViews.forEach { runCatching { it.player = null } }
         players.forEach {
             runCatching { it?.stop() }
             runCatching { it?.clearMediaItems() }
             runCatching { it?.release() }
         }
         players.clear()
+        trackSelectors.clear()
+        cellLines.clear()
+        cellAttempts.clear()
+        cellAudioOn.clear()
+    }
+
+    private fun isLowEnd(): Boolean {
+        val am = requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return false
+        if (am.isLowRamDevice) return true
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return info.totalMem in 1..(2_684_354_560L) // <= 2.5 GiB (N1 = 2GB)
     }
 
     @OptIn(UnstableApi::class)
     private fun rebuild() {
         val st = state ?: return
         val layout = grid ?: return
+        generation++
+        val gen = generation
         releasePlayers()
         layout.removeAllViews()
+        playerViews.clear()
         cellViews.clear()
         titleViews.clear()
         cellResolutions.clear()
@@ -202,10 +242,17 @@ class MultiViewFragment : Fragment() {
                 val frame = FrameLayout(requireContext()).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                     isFocusable = true
+                    isClickable = true
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     setBackgroundColor(Color.BLACK)
                 }
                 val playerView = PlayerView(requireContext()).apply {
                     useController = false
+                    isFocusable = false
+                    // TextureView per cell: multiple SurfaceViews black out /
+                    // freeze each other on the N1; textures composite safely.
+                    setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
+                    setShutterBackgroundColor(Color.BLACK)
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                     )
@@ -228,35 +275,69 @@ class MultiViewFragment : Fragment() {
                 }
                 row.addView(frame)
                 cellViews.add(frame)
+                playerViews.add(playerView)
                 titleViews.add(title)
                 cellResolutions.add("")
-                players.add(createPlayer(playerView, index))
+                // Players are created lazily in playCell: empty cells must
+                // not hold decoder/memory budget on a 2GB box.
+                players.add(null)
+                trackSelectors.add(null)
+                cellLines.add(0)
+                cellAttempts.add(0)
+                cellAudioOn.add(false)
             }
             layout.addView(row)
         }
-        for (i in 0 until st.count) playCell(i)
         applySelection()
-        cellViews.getOrNull(st.selected)?.requestFocus()
+        // Stagger starts: simultaneous decoder init + network burst is what
+        // froze cell 0 / blacked cell 1 on the N1.
+        for (i in 0 until st.count) {
+            val cell = i
+            layout.postDelayed({
+                if (active && gen == generation) playCell(cell)
+            }, MultiView.startDelayMs(cell))
+        }
+        layout.post {
+            if (active && gen == generation) {
+                cellViews.getOrNull(st.selected)?.requestFocus()
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
-    private fun createPlayer(playerView: PlayerView, cell: Int): ExoPlayer {
+    private fun createPlayer(cell: Int): ExoPlayer {
         val ctx = requireContext()
+        val st = state
+        val profile = MultiView.decodeProfile(st?.count ?: 2, isLowEnd())
         val trackSelector = DefaultTrackSelector(ctx).apply {
             setParameters(
                 buildUponParameters()
-                    .setMaxVideoSize(1280, 720)
-                    .setMaxVideoBitrate(4_000_000)
+                    .setMaxVideoSize(profile.maxWidth, profile.maxHeight)
+                    .setMaxVideoBitrate(profile.maxBitrate)
+                    .setMaxVideoFrameRate(30)
+                    .setForceLowestBitrate(profile.forceLowestBitrate)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    // Only the selected cell decodes audio.
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, cell != st?.selected)
             )
         }
+        trackSelectors[cell] = trackSelector
+        cellAudioOn[cell] = cell == st?.selected
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)
+            .setBufferDurationsMs(
+                if (st?.count == 4) 3_000 else 4_000,
+                if (st?.count == 4) 8_000 else 12_000,
+                1_000, 2_000
+            )
+            .setTargetBufferBytes(profile.targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val renderersFactory = DefaultRenderersFactory(ctx).apply {
-            setExtensionRendererMode(
-                if (SP.softDecode) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            )
+            // Hardware first in multi-view even if single view prefers soft:
+            // 2-4 software decodes would bury the N1 CPU. Fallback lets a
+            // failed hardware instance retry on another decoder, not black.
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            setEnableDecoderFallback(true)
         }
         val player = ExoPlayer.Builder(ctx)
             .setRenderersFactory(renderersFactory)
@@ -273,15 +354,55 @@ class MultiViewFragment : Fragment() {
                     titleViews.getOrNull(cell)?.text =
                         if (label.isEmpty()) title else "$title  $label"
                 }
+                // Single-rendition 1080p ignores the size cap: drop to the
+                // next (usually SD) line instead of freezing the grid.
+                val s2 = state ?: return
+                val lineCount = viewModel.listModel
+                    .getOrNull(s2.channels.getOrElse(cell) { -1 })?.tv?.uris?.size ?: 0
+                if (MultiView.shouldDegradeLine(
+                        s2.count, isLowEnd(), videoSize.height,
+                        cellLines.getOrElse(cell) { 0 }, lineCount,
+                        cellAttempts.getOrElse(cell) { 0 }
+                    )
+                ) {
+                    cellAttempts[cell] = cellAttempts[cell] + 1
+                    val next = cellLines[cell] + 1
+                    val channelAtPost = s2.channels.getOrElse(cell) { -1 }
+                    titleViews.getOrNull(cell)?.post {
+                        if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
+                            playCellLine(cell, next)
+                        }
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "cell $cell error ${error.errorCodeName}")
-                titleViews.getOrNull(cell)?.text =
-                    "${channelTitle(cell)}（播放失败，上下键换台）"
+                val s2 = state
+                val lineCount = s2?.let {
+                    viewModel.listModel.getOrNull(it.channels.getOrElse(cell) { -1 })
+                        ?.tv?.uris?.size
+                } ?: 0
+                val next = MultiView.nextLineAfterError(
+                    cellLines.getOrElse(cell) { 0 }, lineCount,
+                    cellAttempts.getOrElse(cell) { 0 }
+                )
+                if (next >= 0 && active) {
+                    cellAttempts[cell] = cellAttempts[cell] + 1
+                    val channelAtPost = s2?.channels?.getOrElse(cell) { -1 } ?: -1
+                    titleViews.getOrNull(cell)?.post {
+                        if (active && state?.channels?.getOrElse(cell) { -1 } == channelAtPost) {
+                            playCellLine(cell, next)
+                        }
+                    }
+                } else {
+                    titleViews.getOrNull(cell)?.text =
+                        "${channelTitle(cell)}（播放失败，OK选台）"
+                }
             }
         })
-        playerView.player = player
+        playerViews.getOrNull(cell)?.player = player
+        players[cell] = player
         return player
     }
 
@@ -293,19 +414,33 @@ class MultiViewFragment : Fragment() {
 
     private fun playCell(cell: Int) {
         val st = state ?: return
-        val player = players.getOrNull(cell) ?: return
         if (st.isEmpty(cell)) {
-            runCatching { player.stop() }
-            runCatching { player.clearMediaItems() }
+            players.getOrNull(cell)?.let {
+                runCatching { it.stop() }
+                runCatching { it.clearMediaItems() }
+            }
             titleViews.getOrNull(cell)?.text = "点选频道"
             return
         }
+        val lineCount = viewModel.listModel.getOrNull(st.channels[cell])?.tv?.uris?.size ?: 0
+        cellAttempts[cell] = 0
+        playCellLine(cell, MultiView.startLine(st.count, isLowEnd(), lineCount))
+    }
+
+    private fun playCellLine(cell: Int, line: Int) {
+        val st = state ?: return
+        if (st.isEmpty(cell)) return
         val source = viewModel.listModel.getOrNull(st.channels[cell]) ?: return
+        cellLines[cell] = line
+        val player = players.getOrNull(cell) ?: createPlayer(cell)
         if (cell < cellResolutions.size) cellResolutions[cell] = ""
         titleViews.getOrNull(cell)?.text = source.tv.title
         // Clone the model so multi-view playback never disturbs the main
-        // player's ready/errInfo observers or catchup state.
-        val model = TVModel(source.tv.copy())
+        // player's ready/errInfo observers or catchup state. setReady()
+        // on the clone applies tv.videoIndex (the chosen line); it has no
+        // observers, so nothing leaks into the main player.
+        val model = TVModel(source.tv.copy(videoIndex = line))
+        model.setReady()
         try {
             val mediaItem = model.getMediaItem()
             if (mediaItem == null) {
@@ -315,6 +450,7 @@ class MultiViewFragment : Fragment() {
             val mediaSource = model.getMediaSource()
             if (mediaSource != null) player.setMediaSource(mediaSource)
             else player.setMediaItem(mediaItem)
+            player.volume = if (cell == st.selected) 1f else 0f
             player.prepare()
             player.play()
         } catch (e: Exception) {
@@ -326,7 +462,20 @@ class MultiViewFragment : Fragment() {
     private fun applySelection() {
         val st = state ?: return
         val volumes = st.volumes()
-        players.forEachIndexed { i, p -> p?.volume = volumes.getOrElse(i) { 0f } }
+        players.forEachIndexed { i, p ->
+            p?.volume = volumes.getOrElse(i) { 0f }
+            // Enable audio decoding only on the selected cell.
+            val wantAudio = i == st.selected && !st.isEmpty(i)
+            if (p != null && cellAudioOn.getOrElse(i) { false } != wantAudio) {
+                cellAudioOn[i] = wantAudio
+                trackSelectors.getOrNull(i)?.let { selector ->
+                    selector.setParameters(
+                        selector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !wantAudio)
+                    )
+                }
+            }
+        }
         cellViews.forEachIndexed { i, frame ->
             frame.background = GradientDrawable().apply {
                 setColor(Color.BLACK)
@@ -338,6 +487,45 @@ class MultiViewFragment : Fragment() {
 
     fun select(cell: Int) {
         if (state?.select(cell) == true) applySelection()
+    }
+
+    val touchBarFocused: Boolean
+        get() = toggleButton?.hasFocus() == true || exitButton?.hasFocus() == true
+
+    /** Activate the focused corner button (remote OK while it has focus). */
+    fun clickFocusedButton(): Boolean {
+        val focused = when {
+            toggleButton?.hasFocus() == true -> toggleButton
+            exitButton?.hasFocus() == true -> exitButton
+            else -> null
+        } ?: return false
+        focused.performClick()
+        return true
+    }
+
+    /**
+     * DPAD spatial navigation: move between cells; right/up from the top row
+     * reaches the corner buttons, left/down from the buttons returns to cells.
+     */
+    fun moveFocus(dx: Int, dy: Int) {
+        val st = state ?: return
+        if (touchBarFocused) {
+            when {
+                dx > 0 && toggleButton?.hasFocus() == true -> exitButton?.requestFocus()
+                dx < 0 && exitButton?.hasFocus() == true -> toggleButton?.requestFocus()
+                dx < 0 || dy > 0 -> cellViews.getOrNull(st.selected)?.requestFocus()
+            }
+            return
+        }
+        val col = st.selected % 2
+        val row = st.selected / 2
+        if ((dx > 0 && col == 1 && row == 0) || (dy < 0 && row == 0)) {
+            toggleButton?.requestFocus()
+            return
+        }
+        val target = MultiView.moveSelection(st.selected, st.count, dx, dy)
+        select(target)
+        cellViews.getOrNull(target)?.requestFocus()
     }
 
     private fun onCellTap(cell: Int) {
@@ -594,6 +782,7 @@ class MultiViewFragment : Fragment() {
         pickerHeader = null
         touchBar = null
         toggleButton = null
+        exitButton = null
         super.onDestroyView()
     }
 

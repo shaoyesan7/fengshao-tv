@@ -55,7 +55,7 @@ class PlayerFragment : Fragment() {
     }
 
     @OptIn(UnstableApi::class)
-    fun updatePlayer() {
+    fun updatePlayer(playCurrent: Boolean = true) {
         if (context == null) {
             Log.e(TAG, "context == null")
             return
@@ -183,7 +183,7 @@ class PlayerFragment : Fragment() {
         })
 
         playerView.player = player
-        tvModel?.let {
+        if (playCurrent) tvModel?.let {
             play(it)
         }
     }
@@ -259,7 +259,33 @@ class PlayerFragment : Fragment() {
         runCatching { player?.pause() }
     }
 
+    /**
+     * Entering multi-view: fully release the main player, not just pause.
+     * A paused player keeps its hardware decoder; on the N1 that starved
+     * the second cell (black) and froze the first. tvModel is kept so
+     * resumePlayback() can recreate and replay the same channel.
+     */
+    fun releaseForMultiView() {
+        runCatching { _binding?.playerView?.player = null }
+        runCatching { player?.stop() }
+        runCatching { player?.clearMediaItems() }
+        runCatching { player?.release() }
+        player = null
+    }
+
+    /** Recreate the player after multi-view without auto-playing the old
+     * channel (exit-to-fullscreen plays the picked channel right after). */
+    fun ensurePlayer() {
+        if (player == null) updatePlayer(playCurrent = false)
+    }
+
     fun resumePlayback() {
+        if (player == null) {
+            // Released for multi-view: recreate; updatePlayer replays the
+            // kept tvModel at the live edge.
+            updatePlayer()
+            return
+        }
         val p = player ?: return
         val model = tvModel
         runCatching {

@@ -171,4 +171,51 @@ class MultiViewTest {
         assertEquals(MultiView.TapAction.FULLSCREEN, MultiView.tapAction(false, true, 399))
         assertEquals(MultiView.TapAction.OPEN_PICKER, MultiView.tapAction(true, true, 400))
     }
+
+    @Test
+    fun n1DecodeDegrade() {
+        // N1 (lowEnd): 2-view caps 720p, 4-view caps 480p/lowest bitrate.
+        assertEquals(720, MultiView.decodeProfile(2, lowEnd = true).maxHeight)
+        val four = MultiView.decodeProfile(4, lowEnd = true)
+        assertEquals(480, four.maxHeight)
+        assertTrue(four.forceLowestBitrate)
+        assertTrue(four.targetBufferBytes < MultiView.decodeProfile(2, true).targetBufferBytes)
+        // Phone: 2-view may stay 1080p.
+        assertEquals(1080, MultiView.decodeProfile(2, lowEnd = false).maxHeight)
+        // Low-end starts on backup SD line; single-line channels stay on 0.
+        assertEquals(1, MultiView.startLine(2, lowEnd = true, lineCount = 3))
+        assertEquals(0, MultiView.startLine(2, lowEnd = true, lineCount = 1))
+        assertEquals(0, MultiView.startLine(4, lowEnd = false, lineCount = 3))
+        // 1080p single-rendition line on N1 must degrade to next line...
+        assertTrue(MultiView.shouldDegradeLine(2, true, 1080, lineIndex = 0, lineCount = 2, attempts = 0))
+        assertTrue(MultiView.shouldDegradeLine(4, true, 720, lineIndex = 1, lineCount = 3, attempts = 1))
+        // ...but SD line, last line, exhausted attempts, and phone 2-view do not.
+        assertFalse(MultiView.shouldDegradeLine(2, true, 576, 1, 2, 0))
+        assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 2, 3, 0))
+        assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 0, 3, 2))
+        assertFalse(MultiView.shouldDegradeLine(2, false, 1080, 0, 2, 0))
+        // Error fallback: next line, wrap once from backup to line 0, then give up.
+        assertEquals(1, MultiView.nextLineAfterError(0, 3, 0))
+        assertEquals(0, MultiView.nextLineAfterError(2, 3, 1))
+        assertEquals(-1, MultiView.nextLineAfterError(0, 1, 0))
+        assertEquals(-1, MultiView.nextLineAfterError(0, 3, 2))
+        // Staggered starts.
+        assertEquals(0L, MultiView.startDelayMs(0))
+        assertEquals(1500L, MultiView.startDelayMs(3))
+    }
+
+    @Test
+    fun spatialSelectionReachesEveryCell() {
+        // 4-view: every cell reachable by DPAD from cell 0, clamped at edges.
+        assertEquals(1, MultiView.moveSelection(0, 4, 1, 0))
+        assertEquals(2, MultiView.moveSelection(0, 4, 0, 1))
+        assertEquals(3, MultiView.moveSelection(1, 4, 0, 1))
+        assertEquals(3, MultiView.moveSelection(2, 4, 1, 0))
+        assertEquals(0, MultiView.moveSelection(0, 4, -1, -1))
+        assertEquals(3, MultiView.moveSelection(3, 4, 1, 1))
+        // 2-view: down stays (no bottom row), right/left switch cells.
+        assertEquals(0, MultiView.moveSelection(0, 2, 0, 1))
+        assertEquals(1, MultiView.moveSelection(0, 2, 1, 0))
+        assertEquals(0, MultiView.moveSelection(1, 2, -1, 0))
+    }
 }

@@ -65,7 +65,7 @@
             android:layout_marginBottom="10dp"
             android:lineSpacingMultiplier="1.3"
             android:textColor="@color/description_blur"
-            android:text="遥控按键说明\nOK键：底部快捷条（左右选、OK确认、返回关闭）\n左键：频道组/频道列表\n右键：节目单/回看\n菜单键：设置（再按关闭）\n上/下键：换台\n返回键：关面板，连按两次退出\n多画面内：OK选台、长按OK全屏、菜单键切2/4画面\n触摸：单击快捷条、双击设置、长按节目单"
+            android:text="遥控按键说明\nOK键：底部快捷条（左右选、OK确认、返回关闭）\n左键：频道组/频道列表\n右键：节目单/回看\n菜单键：设置（再按关闭）\n上/下键：换台\n返回键：关面板，连按两次退出\n多画面内：方向键选格、OK选台、长按OK全屏、频道+/-换台、菜单键或右上角按钮切2/4画面\n触摸：单击快捷条、双击设置、长按节目单"
             android:textSize="13sp" />
 
 

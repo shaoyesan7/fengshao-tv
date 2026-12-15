@@ -114,6 +114,61 @@ object MultiView {
             else -> TapAction.SELECT
         }
 
+    /** Per-cell decode budget. Single-rendition sources (telecom PLTV is
+     * 1080p only) ignore the size cap, so line degradation below is what
+     * actually saves a low-end box; the cap still helps ABR sources. */
+    data class DecodeProfile(
+        val maxWidth: Int, val maxHeight: Int, val maxBitrate: Int,
+        val targetBufferBytes: Int, val forceLowestBitrate: Boolean,
+    )
+
+    fun decodeProfile(count: Int, lowEnd: Boolean): DecodeProfile = when {
+        count == 4 && lowEnd -> DecodeProfile(854, 480, 1_200_000, 3 * 1024 * 1024, true)
+        count == 4 -> DecodeProfile(1280, 720, 2_000_000, 4 * 1024 * 1024, true)
+        lowEnd -> DecodeProfile(1280, 720, 2_500_000, 6 * 1024 * 1024, false)
+        else -> DecodeProfile(1920, 1080, 6_000_000, 8 * 1024 * 1024, false)
+    }
+
+    /** Height above which a cell must try a lower line on this device. */
+    fun degradeHeightLimit(count: Int, lowEnd: Boolean): Int = when {
+        count == 4 && lowEnd -> 576
+        count == 4 -> 720
+        lowEnd -> 720
+        else -> 1080
+    }
+
+    /** Low-end boxes start on the backup (usually SD) line when one exists:
+     * starting on the 1080p line first is what froze cell 0 on the N1. */
+    fun startLine(count: Int, lowEnd: Boolean, lineCount: Int): Int =
+        if (lowEnd && lineCount > 1) 1 else 0
+
+    fun shouldDegradeLine(
+        count: Int, lowEnd: Boolean, height: Int,
+        lineIndex: Int, lineCount: Int, attempts: Int,
+    ): Boolean = height > degradeHeightLimit(count, lowEnd) &&
+        lineIndex + 1 < lineCount && attempts < 2
+
+    /** Next line to try after a decode/playback error; -1 = give up.
+     * Wraps to line 0 once when degradation started on a backup line. */
+    fun nextLineAfterError(lineIndex: Int, lineCount: Int, attempts: Int): Int = when {
+        lineCount <= 1 || attempts >= 2 -> -1
+        lineIndex + 1 < lineCount -> lineIndex + 1
+        lineIndex > 0 -> 0
+        else -> -1
+    }
+
+    /** Stagger cell starts so decoders/network do not all init at once. */
+    fun startDelayMs(cell: Int): Long = cell.coerceAtLeast(0) * 500L
+
+    /** Spatial remote navigation in the 2-column grid, clamped at edges. */
+    fun moveSelection(selected: Int, count: Int, dx: Int, dy: Int): Int {
+        val cols = 2
+        val rows = if (count == 4) 2 else 1
+        val col = (selected % cols + dx).coerceIn(0, cols - 1)
+        val row = (selected / cols + dy).coerceIn(0, rows - 1)
+        return (row * cols + col).coerceIn(0, count - 1)
+    }
+
     enum class ResumeAction { REPLAY_CURRENT, PLAY_ONLY, PREPARE_AND_PLAY }
 
     /**
