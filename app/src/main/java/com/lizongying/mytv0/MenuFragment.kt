@@ -53,12 +53,11 @@ class MenuFragment : Fragment(), GroupAdapter.ItemListener, ListAdapter.ItemList
         binding.group.adapter = groupAdapter
         binding.group.layoutManager =
             LinearLayoutManager(context)
-        groupWidth = application.px2Px(binding.group.layoutParams.width)
-        binding.group.layoutParams.width = if (SP.compactMenu) {
-            groupWidth * 2 / 3
-        } else {
-            groupWidth
-        }
+        // Widths as screen fractions (MenuLayout): channel list wide
+        // enough for full channel names on phone and TV alike.
+        val menuWidths = MenuLayout.widths(application.shouldWidthPx(), SP.compactMenu)
+        groupWidth = menuWidths.groupPx
+        binding.group.layoutParams.width = groupWidth
         groupAdapter.setItemListener(this)
 
         listAdapter = ListAdapter(
@@ -69,12 +68,8 @@ class MenuFragment : Fragment(), GroupAdapter.ItemListener, ListAdapter.ItemList
         binding.list.adapter = listAdapter
         binding.list.layoutManager =
             LinearLayoutManager(context)
-        listWidth = application.px2Px(binding.list.layoutParams.width)
-        binding.list.layoutParams.width = if (SP.compactMenu) {
-            listWidth * 4 / 5
-        } else {
-            listWidth
-        }
+        listWidth = menuWidths.listPx
+        binding.list.layoutParams.width = listWidth
         listAdapter.setItemListener(this)
 
         binding.menu.setOnClickListener {
@@ -129,17 +124,14 @@ class MenuFragment : Fragment(), GroupAdapter.ItemListener, ListAdapter.ItemList
 
     fun updateSize() {
         view?.post {
-            binding.group.layoutParams.width = if (SP.compactMenu) {
-                groupWidth * 2 / 3
-            } else {
-                groupWidth
-            }
-
-            binding.list.layoutParams.width = if (SP.compactMenu) {
-                listWidth * 4 / 5
-            } else {
-                listWidth
-            }
+            val application = requireActivity().applicationContext as MyTVApplication
+            val widths = MenuLayout.widths(application.shouldWidthPx(), SP.compactMenu)
+            groupWidth = widths.groupPx
+            listWidth = widths.listPx
+            binding.group.layoutParams.width = groupWidth
+            binding.list.layoutParams.width = listWidth
+            binding.group.requestLayout()
+            binding.list.requestLayout()
         }
     }
 
