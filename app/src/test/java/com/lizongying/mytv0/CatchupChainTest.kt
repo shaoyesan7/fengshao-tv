@@ -172,6 +172,59 @@ class CatchupChainTest {
         assertTrue(r2.error.contains("timestamp"))
     }
 
+    // live-m3u / iptv-list 真机形态：全址 PLTV 模板，占位无 $ 的 {(b)…}
+    // 真机曾报「回看模板格式不认识（全址型）」无残留片段（fill 抛异常路径，
+    // JVM 正则版能过、安卓 ICU 正则版抛）——fill 已改手扫，此形态必须拼出。
+    @Test
+    fun liveM3uNoDollarFullAddress() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="CCTV1" tvg-name="CCTV-1综合" catchup="default" catchup-source="http://10.255.128.136/PLTV/88888888/224/3221225633/10000100000000060000000000000170_0.smil/index.m3u8?fmt=ts2hls&playseek={(b)yyyyMMddHHmmss}-{(e)yyyyMMddHHmmss}" group-title="央视频道",CCTV-1综合
+            http://10.255.128.136/PLTV/88888888/224/3221225633/10000100000000060000000000000170_0.smil/index.m3u8?fmt=ts2hls
+        """.trimIndent()
+        val r = buildFirst(m3u)
+        assertEquals(
+            "http://10.255.128.136/PLTV/88888888/224/3221225633/10000100000000060000000000000170_0.smil/index.m3u8?fmt=ts2hls&playseek=20261215092100-20261215101200",
+            r.url
+        )
+    }
+
+    // rtsp 全址模板 + URL 编码占位 + duration:0 不许抛异常
+    @Test
+    fun hostileTemplatesNeverThrow() {
+        val live = "http://example.com/PLTV/a/index.m3u8?fmt=ts2hls"
+        val rtsp = Catchup.build(
+            live, "default",
+            "rtsp://61.135.88.136/TVOD/88888892/224/1/a_0.smil?playseek={(b)yyyyMMddHHmmss}-{(e)yyyyMMddHHmmss}",
+            begin, end, tz
+        )
+        assertEquals(
+            "rtsp://61.135.88.136/TVOD/88888892/224/1/a_0.smil?playseek=20261215092100-20261215101200",
+            rtsp.url
+        )
+        val encoded = Catchup.build(
+            live, "default",
+            "http://example.com/TVOD/a.m3u8?playseek=%24%7B(b)yyyyMMddHHmmss%7D-%24%7B(e)yyyyMMddHHmmss%7D",
+            begin, end, tz
+        )
+        assertEquals(
+            "http://example.com/TVOD/a.m3u8?playseek=20261215092100-20261215101200",
+            encoded.url
+        )
+        val div0 = Catchup.build(
+            live, "default",
+            "http://example.com/a?st={utc}&duration={duration:0}", begin, end, tz
+        )
+        assertEquals("http://example.com/a?st=$begin&duration=${end - begin}", div0.url)
+        // 截断模板：报错必须带片段，不许无声失败
+        val truncated = Catchup.build(
+            live, "default",
+            "http://example.com/a?playseek={(b)yyyyMMddHHmmss", begin, end, tz
+        )
+        assertNull(truncated.url)
+        assertTrue(truncated.error.contains("(b)"))
+    }
+
     // 多源合并：带模板那条不能被无模板条冲掉
     @Test
     fun mergeKeepsCatchupEntry() {

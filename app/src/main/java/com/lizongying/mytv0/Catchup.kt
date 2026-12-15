@@ -9,17 +9,23 @@ import java.util.TimeZone
  * Builds a catch-up (回看) URL from an M3U catchup template.
  * Placeholders are replaced verbatim; nothing is re-encoded, because
  * PLTV/playseek servers reject re-shaped query strings (HTTP 400).
+ *
+ * NOTE: placeholder filling is hand-scanned, NOT regex-based. The same
+ * template that fills fine on JVM unit tests threw inside fill() on a
+ * real Android device (Toast 全址型, no residual fragment = the catch
+ * path), while JVM tests all passed — Android's ICU regex engine
+ * differs from the JVM's. Manual scanning removes that whole class.
  */
 object Catchup {
 
     /** url == null 时 error 给出可展示的原因（不含完整地址）。 */
     data class Result(val url: String?, val error: String = "")
 
-    private val PLTV_HINT = Regex("""(?i)/(PLTV|TVOD)/""")
-
     /** 直播地址带 PLTV/TVOD 特征时，即使源没给模板也能按 playseek 拼。 */
     fun looksLikePltv(url: String): Boolean =
-        (url.startsWith("http://") || url.startsWith("https://")) && PLTV_HINT.containsMatchIn(url)
+        (url.startsWith("http://") || url.startsWith("https://")) &&
+            (url.contains("/PLTV/", ignoreCase = true) ||
+                url.contains("/TVOD/", ignoreCase = true))
 
     fun buildUrl(
         liveUrl: String,
@@ -39,8 +45,6 @@ object Catchup {
         timeZone: TimeZone = TimeZone.getTimeZone("Asia/Shanghai"),
     ): Result {
         if (liveUrl.isEmpty()) return Result(null, "频道没有播放地址")
-        // 无模板兜底：辽宁电信 PLTV 地址本身就认 playseek 追加
-        // （云影空蒙能播的格式），源里没写 catchup 属性时走这条。
         val effective = template.ifEmpty {
             if (looksLikePltv(liveUrl)) {
                 "?playseek=\${(b)yyyyMMddHHmmss}-\${(e)yyyyMMddHHmmss}"
@@ -50,22 +54,19 @@ object Catchup {
         }
         val filled = try {
             fill(effective, beginSec, endSec, timeZone)
-        } catch (_: Exception) {
-            return Result(null, "回看模板格式不认识（${templateKind(effective)}）")
+        } catch (e: Exception) {
+            return Result(
+                null,
+                "回看模板格式不认识（${templateKind(effective)}：" +
+                    "${e.javaClass.simpleName} ${placeholderSnippet(effective)}）"
+            )
         }
-        // Only block on residual placeholders that look like unfilled
-        // time placeholders; unknown braces (e.g. token params) must not
-        // mis-kill an otherwise playable URL. Report the residual
-        // fragment (placeholder only, never the full address).
-        val residual = Regex("""\$?\{(?:\(?[be]\)?|utc|utcend|start|end|begin|timestamp|duration|starttime|endtime)[^}]{0,40}}""")
-            .find(filled)?.value
+        val residual = residualPlaceholder(filled)
         if (residual != null) {
             return Result(null, "回看模板格式不认识（${templateKind(effective)}：$residual）")
         }
         val url = when (mode.lowercase(Locale.ROOT)) {
             "append" -> appendTo(liveUrl, filled)
-            // default / shift / flussonic / xc / unknown: template is the full address,
-            // unless it clearly is only a query suffix.
             else -> if (filled.startsWith("?") || filled.startsWith("&")) {
                 appendTo(liveUrl, filled)
             } else {
@@ -79,15 +80,58 @@ object Catchup {
         return Result(url)
     }
 
-    /** 模板类型线索，只报占位符形态，不报地址本身。 */
     private fun templateKind(template: String): String = when {
-        template.contains("\${(b)") -> "playseek型"
+        template.contains("\${(b)") || template.contains("{(b)") -> "playseek型"
         template.contains("\${start}") || template.contains("{start}") -> "start型"
         template.contains("{utc") || template.contains("\${utc") -> "utc型"
         template.contains("%Y") -> "strftime型"
         template.startsWith("?") || template.startsWith("&") -> "后缀型"
         template.contains("://") -> "全址型"
         else -> "未知型"
+    }
+
+    /** 第一个占位片段（截断），只用于报错定位，不含地址主体。 */
+    private fun placeholderSnippet(template: String): String {
+        val open = template.indexOf('{')
+        if (open >= 0) {
+            val close = template.indexOf('}', open)
+            val end = if (close >= 0) minOf(close + 1, open + 42) else minOf(template.length, open + 42)
+            return template.substring(maxOf(0, open - 1), end)
+        }
+        val ps = template.lowercase(Locale.ROOT).indexOf("playseek=")
+        if (ps >= 0) return template.substring(ps, minOf(template.length, ps + 24))
+        return "无占位符"
+    }
+
+    private val KNOWN_HEADS = listOf(
+        "(b)", "(e)", "utcend", "utc", "starttime", "endtime",
+        "start", "end", "begin", "timestamp", "duration", "b", "e",
+    )
+
+    private fun residualPlaceholder(s: String): String? {
+        var i = 0
+        while (i < s.length) {
+            val open = s.indexOf('{', i)
+            if (open < 0) return null
+            val close = s.indexOf('}', open)
+            if (close < 0) {
+                val inner = s.substring(open + 1)
+                if (KNOWN_HEADS.any { inner.startsWith(it) }) {
+                    return s.substring(maxOf(0, open - 1), minOf(s.length, open + 42)) + "…截断"
+                }
+                return null
+            }
+            val inner = s.substring(open + 1, close)
+            if (KNOWN_HEADS.any {
+                    inner == it || inner.startsWith("$it:") ||
+                        (it.startsWith("(") && inner.startsWith(it))
+                }
+            ) {
+                return s.substring(maxOf(0, open - 1), close + 1)
+            }
+            i = close + 1
+        }
+        return null
     }
 
     private fun appendTo(liveUrl: String, suffix: String): String {
@@ -101,45 +145,14 @@ object Catchup {
 
     fun fill(template: String, beginSec: Long, endSec: Long, timeZone: TimeZone): String {
         var out = template.replace("&amp;", "&")
-        // URL-encoded placeholders: %24%7B(b)...%7D
         out = out.replace("%24%7B", "\${", ignoreCase = true)
             .replace("%24{", "\${")
             .replace("%7B", "{", ignoreCase = true)
             .replace("%7D", "}", ignoreCase = true)
-        // ${(b)yyyyMMddHHmmss} / ${(e)yyyyMMddHHmmss}，也兼容不带 $ 的 {(b)...}
-        out = Regex("""\$?\{\(b\)([^}]+)}""").replace(out) { format(beginSec, it.groupValues[1], timeZone) }
-        out = Regex("""\$?\{\(e\)([^}]+)}""").replace(out) { format(endSec, it.groupValues[1], timeZone) }
-        out = Regex("""\$?\{start\}""").replace(out, beginSec.toString())
-        out = Regex("""\$?\{end\}""").replace(out, endSec.toString())
-        out = Regex("""\$?\{utc\}""").replace(out, beginSec.toString())
-        out = Regex("""\$?\{utcend\}""").replace(out, endSec.toString())
-        // {utc:yyyyMMddHHmmss} / {utcend:...} 带格式的 utc
-        out = Regex("""\$?\{utc:([^}]+)}""").replace(out) { format(beginSec, it.groupValues[1], timeZone) }
-        out = Regex("""\$?\{utcend:([^}]+)}""").replace(out) { format(endSec, it.groupValues[1], timeZone) }
-        // ${b:fmt} ${e:fmt} ${begin:fmt} ${start:fmt} ${end:fmt} 等带格式命名占位
-        out = Regex("""\$?\{(?:b|begin|start|starttime|timestamp):([^}]+)}""")
-            .replace(out) { format(beginSec, strftimeToPattern(it.groupValues[1]), timeZone) }
-        out = Regex("""\$?\{(?:e|end|endtime):([^}]+)}""")
-            .replace(out) { format(endSec, strftimeToPattern(it.groupValues[1]), timeZone) }
-        // 无格式命名占位：epoch 秒
-        out = Regex("""\$?\{(?:begin|starttime|timestamp|b)\}""").replace(out, beginSec.toString())
-        out = Regex("""\$?\{(?:endtime|e)\}""").replace(out, endSec.toString())
+        out = fillBraces(out, beginSec, endSec, timeZone)
         out = out.replace("[start]", beginSec.toString())
             .replace("[begin]", beginSec.toString())
             .replace("[end]", endSec.toString())
-        out = Regex("""\$?\{duration\}""").replace(out, (endSec - beginSec).toString())
-        out = Regex("""\{duration:(\d+)\}""").replace(out) {
-            ((endSec - beginSec) / it.groupValues[1].toLong()).toString()
-        }
-        // {Y}-{m}-{d} {H}:{M}:{S} style (begin time)
-        val parts = mapOf(
-            "{Y}" to "yyyy", "{m}" to "MM", "{d}" to "dd",
-            "{H}" to "HH", "{M}" to "mm", "{S}" to "ss",
-        )
-        for ((token, pattern) in parts) {
-            if (out.contains(token)) out = out.replace(token, format(beginSec, pattern, timeZone))
-        }
-        // strftime 风格 %Y%m%d%H%M%S（begin time）
         if (out.contains("%Y")) {
             val strftime = mapOf(
                 "%Y" to "yyyy", "%m" to "MM", "%d" to "dd",
@@ -149,17 +162,107 @@ object Catchup {
                 if (out.contains(token)) out = out.replace(token, format(beginSec, pattern, timeZone))
             }
         }
-        // 裸 $ 格式串：$yyyyMMddHHmmss（begin time）
-        out = Regex("""\$([yMdHms:\-/ ]{8,})""").replace(out) {
-            format(beginSec, it.groupValues[1].trim(), timeZone)
-        }
-        // playseek=0 占位型全址模板
-        out = Regex("""(?i)(playseek=)0(?=&|$)""").replace(out) {
-            it.groupValues[1] + format(beginSec, "yyyyMMddHHmmss", timeZone) +
-                "-" + format(endSec, "yyyyMMddHHmmss", timeZone)
-        }
+        out = fillBareDollar(out, beginSec, timeZone)
+        out = fillPlayseekZero(out, beginSec, endSec, timeZone)
         if (out.contains("%s")) out = out.replace("%s", beginSec.toString())
         return out
+    }
+
+    /** 手扫 {…} / ${…} 占位，逐个替换；不认识的原样保留。 */
+    private fun fillBraces(s: String, beginSec: Long, endSec: Long, tz: TimeZone): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val dollar = s[i] == '$' && i + 1 < s.length && s[i + 1] == '{'
+            if (dollar || s[i] == '{') {
+                val open = if (dollar) i + 1 else i
+                val close = s.indexOf('}', open)
+                if (close > open) {
+                    val inner = s.substring(open + 1, close)
+                    val value = placeholderValue(inner, beginSec, endSec, tz)
+                    if (value != null) {
+                        sb.append(value)
+                        i = close + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(s[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun placeholderValue(inner: String, beginSec: Long, endSec: Long, tz: TimeZone): String? {
+        if (inner.startsWith("(b)") && inner.length > 3) return format(beginSec, inner.substring(3), tz)
+        if (inner.startsWith("(e)") && inner.length > 3) return format(endSec, inner.substring(3), tz)
+        val colon = inner.indexOf(':')
+        if (colon > 0) {
+            val head = inner.substring(0, colon)
+            val fmt = inner.substring(colon + 1)
+            if (fmt.isEmpty()) return null
+            return when (head) {
+                "b", "begin", "start", "starttime", "timestamp", "utc" ->
+                    format(beginSec, strftimeToPattern(fmt), tz)
+                "e", "end", "endtime", "utcend" ->
+                    format(endSec, strftimeToPattern(fmt), tz)
+                "duration" -> {
+                    val div = fmt.toLongOrNull()
+                    if (div == null || div <= 0L) (endSec - beginSec).toString()
+                    else ((endSec - beginSec) / div).toString()
+                }
+                else -> null
+            }
+        }
+        return when (inner) {
+            "start", "begin", "starttime", "timestamp", "utc", "b" -> beginSec.toString()
+            "end", "endtime", "utcend", "e" -> endSec.toString()
+            "duration" -> (endSec - beginSec).toString()
+            "Y" -> format(beginSec, "yyyy", tz)
+            "m" -> format(beginSec, "MM", tz)
+            "d" -> format(beginSec, "dd", tz)
+            "H" -> format(beginSec, "HH", tz)
+            "M" -> format(beginSec, "mm", tz)
+            "S" -> format(beginSec, "ss", tz)
+            else -> null
+        }
+    }
+
+    /** 裸 $ 格式串：$yyyyMMddHHmmss（begin time），手扫不用正则。 */
+    private fun fillBareDollar(s: String, beginSec: Long, tz: TimeZone): String {
+        if (!s.contains('$')) return s
+        val patternChars = "yMdHms:-/ "
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            if (s[i] == '$' && i + 1 < s.length && s[i + 1] in patternChars) {
+                var j = i + 1
+                while (j < s.length && s[j] in patternChars) j++
+                val run = s.substring(i + 1, j)
+                val core = run.trim()
+                if (core.length >= 8) {
+                    sb.append(format(beginSec, core, tz))
+                    sb.append(run.substring(core.length))
+                    i = j
+                    continue
+                }
+            }
+            sb.append(s[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    /** playseek=0 占位型全址模板。 */
+    private fun fillPlayseekZero(s: String, beginSec: Long, endSec: Long, tz: TimeZone): String {
+        val lower = s.lowercase(Locale.ROOT)
+        val idx = lower.indexOf("playseek=0")
+        if (idx < 0) return s
+        val after = idx + "playseek=0".length
+        if (after != s.length && s[after] != '&') return s
+        val value = "playseek=" + format(beginSec, "yyyyMMddHHmmss", tz) +
+            "-" + format(endSec, "yyyyMMddHHmmss", tz)
+        return s.substring(0, idx) + value + s.substring(after)
     }
 
     private fun strftimeToPattern(fmt: String): String {
@@ -169,7 +272,6 @@ object Catchup {
     }
 
     private fun format(sec: Long, pattern: String, timeZone: TimeZone): String {
-        // Quote only UNquoted 'T' (ISO style); already-quoted 'T' stays.
         val safe = buildString {
             var quoted = false
             for (c in pattern) {
@@ -177,12 +279,18 @@ object Catchup {
                 if (c == 'T' && !quoted) append("'T'") else append(c)
             }
         }
-        val sdf = try {
-            SimpleDateFormat(safe, Locale.ROOT)
+        return try {
+            val sdf = SimpleDateFormat(safe, Locale.ROOT)
+            sdf.timeZone = timeZone
+            sdf.format(Date(sec * 1000))
         } catch (_: Exception) {
-            SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT)
+            try {
+                val sdf = SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT)
+                sdf.timeZone = timeZone
+                sdf.format(Date(sec * 1000))
+            } catch (_: Exception) {
+                sec.toString()
+            }
         }
-        sdf.timeZone = timeZone
-        return sdf.format(Date(sec * 1000))
     }
 }
