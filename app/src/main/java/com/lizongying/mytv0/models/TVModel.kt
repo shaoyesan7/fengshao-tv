@@ -125,6 +125,15 @@ class TVModel(var tv: TV) : ViewModel() {
         catchupTitle = ""
     }
 
+    /** 切到下一条线路（多源条目）；只有一条返回 -1 不切换。返回新下标。 */
+    fun switchNextLine(): Int {
+        val next = com.lizongying.mytv0.QuickBar.nextLine(videoIndexValue, tv.uris.size)
+        if (next < 0) return -1
+        tv.videoIndex = next
+        setReady()
+        return next
+    }
+
     fun getVideoUrl(): String? {
         catchupUrl?.let { return it }
         if (videoIndexValue >= tv.uris.size) {

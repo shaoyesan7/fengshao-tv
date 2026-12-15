@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var settingFragment = SettingFragment()
     private var programFragment = ProgramFragment()
     private var multiViewFragment = MultiViewFragment()
+    private var quickBarFragment = QuickBarFragment()
 
     private val handler = Handler(Looper.myLooper()!!)
     private val delayHideMenu = UiTimeouts.MENU_HIDE_MS
@@ -305,7 +306,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            showFragment(menuFragment)
+            // 单击呼出底部快捷条（频道列表在条内第一项），再点空白收起。
+            if (quickBarVisible()) hideQuickBar() else showQuickBar()
             return true
         }
 
@@ -425,6 +427,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun enterMultiView() {
+        hideQuickBar()
         hideFragment(settingFragment)
         hideFragment(menuFragment)
         hideFragment(programFragment)
@@ -447,6 +450,98 @@ class MainActivity : AppCompatActivity() {
                 play(channelIndex)
             } else {
                 playerFragment.resumePlayback()
+            }
+        }
+    }
+
+    fun quickBarVisible(): Boolean =
+        quickBarFragment.isAdded && !quickBarFragment.isHidden && quickBarFragment.state.visible
+
+    private fun quickItems(): List<QuickBar.Item> {
+        val model = viewModel.groupModel.getPlaying()
+        return QuickBar.items(
+            isCatchup = model?.isCatchup == true,
+            lineIndex = model?.videoIndexValue ?: 0,
+            lineCount = model?.tv?.uris?.size ?: 0,
+            liked = model?.like?.value == true,
+            softDecode = SP.softDecode,
+        )
+    }
+
+    /** 呼出底部快捷条；菜单/节目单/设置/多画面开着时不叠。 */
+    fun showQuickBar() {
+        if (multiViewFragment.active) return
+        if (menuFragment.isAdded && !menuFragment.isHidden) return
+        if (programFragment.isAdded && !programFragment.isHidden) return
+        if (settingFragment.isAdded && !settingFragment.isHidden) return
+        showFragment(quickBarFragment)
+        // Fragment 事务异步，attach 后再建按钮拿焦点。
+        window.decorView.post { quickBarFragment.showWith(quickItems()) }
+    }
+
+    fun hideQuickBar() {
+        quickBarFragment.onHidden()
+        hideFragment(quickBarFragment)
+    }
+
+    fun onQuickAction(action: QuickBar.Action) {
+        if (QuickBar.closesAfter(action)) hideQuickBar()
+        val model = viewModel.groupModel.getPlaying()
+        when (action) {
+            QuickBar.Action.CHANNELS -> showFragment(menuFragment)
+            QuickBar.Action.PROGRAM -> showProgram()
+            QuickBar.Action.MULTI_VIEW -> enterMultiView()
+            QuickBar.Action.SETTING -> showSetting()
+            QuickBar.Action.REWIND -> {
+                if (!playerFragment.seekBy(-30_000)) "当前不能快退（直播未进时移）".showToast()
+                quickBarFragment.refresh(quickItems())
+            }
+            QuickBar.Action.FAST_FORWARD -> {
+                if (!playerFragment.seekBy(30_000)) "当前不能快进（直播未进时移）".showToast()
+                quickBarFragment.refresh(quickItems())
+            }
+            QuickBar.Action.LINE -> {
+                val next = model?.switchNextLine() ?: -1
+                if (next < 0) "这个频道只有一条线路".showToast()
+                else "已切到线路 ${next + 1}/${model!!.tv.uris.size}".showToast()
+                quickBarFragment.refresh(quickItems())
+            }
+            QuickBar.Action.FAVORITE -> {
+                if (model == null) "还没有正在播的频道".showToast()
+                else {
+                    val liked = model.like.value != true
+                    model.setLike(liked)
+                    (if (liked) "已收藏 ${model.tv.title}" else "已取消收藏 ${model.tv.title}").showToast()
+                }
+                quickBarFragment.refresh(quickItems())
+            }
+            QuickBar.Action.DECODE -> {
+                SP.softDecode = !SP.softDecode
+                switchSoftDecode()
+                (if (SP.softDecode) "已切软解" else "已切硬解").showToast()
+                quickBarFragment.refresh(quickItems())
+            }
+            QuickBar.Action.EXIT -> finish()
+            QuickBar.Action.TIMESHIFT -> {
+                if (model == null) {
+                    "还没有正在播的频道".showToast()
+                    return
+                }
+                val now = System.currentTimeMillis() / 1000
+                val current = ProgramGuide.currentProgram(model.epgValue, now)
+                when (QuickBar.timeshiftPlan(model.isCatchup, current != null, model.hasCatchup)) {
+                    QuickBar.TimeshiftPlan.BACK_TO_LIVE -> {
+                        model.setReady()
+                        "已回直播".showToast()
+                    }
+                    QuickBar.TimeshiftPlan.PLAY_CURRENT_FROM_START -> {
+                        val error = model.playCatchup(current!!)
+                        if (error != null) error.showToast()
+                        else "时移：${current.title} 从头看".showToast()
+                    }
+                    QuickBar.TimeshiftPlan.NO_PROGRAM -> "这个频道没有节目单，不能时移".showToast()
+                    QuickBar.TimeshiftPlan.NO_CATCHUP -> "这个频道不支持回看/时移".showToast()
+                }
             }
         }
     }
@@ -642,6 +737,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun back() {
+        if (quickBarVisible()) {
+            hideQuickBar()
+            return
+        }
+
         if (multiViewFragment.active) {
             if (multiViewFragment.pickerOpen) multiViewFragment.closePicker()
             else exitMultiView()
@@ -793,6 +893,21 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (quickBarVisible()) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { quickBarFragment.moveFocus(-1); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { quickBarFragment.moveFocus(1); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                    quickBarFragment.focusedAction()?.let { onQuickAction(it) }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                    hideQuickBar()
+                    return true
+                }
+            }
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_0,
             KeyEvent.KEYCODE_1,
@@ -850,7 +965,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
 
-                showFragment(menuFragment)
+                showQuickBar()
             }
 
             KeyEvent.KEYCODE_DPAD_CENTER -> {
@@ -859,7 +974,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
 
-                showFragment(menuFragment)
+                showQuickBar()
             }
 
             KeyEvent.KEYCODE_DPAD_UP -> {
