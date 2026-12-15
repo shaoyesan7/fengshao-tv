@@ -108,6 +108,30 @@ class MultiViewTest {
     }
 
     @Test
+    fun pickerGroupFilter() {
+        // iptv-list shape: groups repeat non-contiguously, some channels ungrouped.
+        val channelGroups = listOf("央视频道", "央视频道", "卫视", "", "辽宁", "卫视", "体育")
+        assertEquals(
+            listOf("央视频道", "卫视", "全部频道", "辽宁", "体育"),
+            MultiView.groups(channelGroups)
+        )
+        assertEquals(listOf(2, 5), MultiView.indicesInGroup(channelGroups, "卫视"))
+        assertEquals(listOf(3), MultiView.indicesInGroup(channelGroups, "全部频道"))
+        assertEquals(emptyList<Int>(), MultiView.indicesInGroup(channelGroups, "不存在"))
+        // Default group = group of the cell's current channel.
+        assertEquals(0, MultiView.groupIndexOf(channelGroups, 1))
+        assertEquals(3, MultiView.groupIndexOf(channelGroups, 4))
+        assertEquals(2, MultiView.groupIndexOf(channelGroups, 3))
+        assertEquals(0, MultiView.groupIndexOf(channelGroups, 99))
+        assertEquals(0, MultiView.groupIndexOf(emptyList(), 0))
+        // Every channel appears in exactly one group filter.
+        val all = MultiView.groups(channelGroups)
+            .flatMap { MultiView.indicesInGroup(channelGroups, it) }
+        assertEquals(channelGroups.indices.toSet(), all.toSet())
+        assertEquals(channelGroups.size, all.size)
+    }
+
+    @Test
     fun tapGestures() {
         assertEquals(MultiView.TapAction.SELECT, MultiView.tapAction(false, false, 10_000))
         assertEquals(MultiView.TapAction.OPEN_PICKER, MultiView.tapAction(true, false, 10_000))

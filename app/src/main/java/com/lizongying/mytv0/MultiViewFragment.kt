@@ -42,7 +42,9 @@ class MultiViewFragment : Fragment() {
     private var grid: LinearLayout? = null
     private var pickerPanel: LinearLayout? = null
     private var pickerList: RecyclerView? = null
+    private var pickerGroupList: RecyclerView? = null
     private var pickerHeader: TextView? = null
+    private var pickerGroupIndex = 0
     private var pendingPicker: Runnable? = null
     private var state: MultiView.State? = null
     private val players = mutableListOf<ExoPlayer?>()
@@ -287,7 +289,9 @@ class MultiViewFragment : Fragment() {
         pendingPicker = null
     }
 
-    /** Channel picker overlay for the selected cell. */
+    private fun channelGroups(): List<String> = viewModel.listModel.map { it.tv.group }
+
+    /** Channel picker overlay for the selected cell: group column + channels. */
     fun openPicker() {
         val st = state ?: return
         if (!active) return
@@ -295,10 +299,15 @@ class MultiViewFragment : Fragment() {
         st.openPicker()
         val panel = pickerPanel ?: buildPicker().also { root?.addView(it) }
         pickerHeader?.text = "给格${st.selected + 1}选台（当前：${channelTitle(st.selected)}）"
+        // Default to the group of the cell's current channel.
+        pickerGroupIndex = MultiView.groupIndexOf(channelGroups(), st.channels[st.selected])
+        pickerGroupList?.adapter = PickerGroupAdapter()
         pickerList?.adapter = PickerAdapter()
         panel.visibility = View.VISIBLE
+        (pickerGroupList?.layoutManager as? LinearLayoutManager)
+            ?.scrollToPositionWithOffset(pickerGroupIndex, 0)
         val current = st.channels[st.selected]
-        val pos = pickerItems().indexOfFirst { it.channelIndex == current }
+        val pos = currentGroupIndices().indexOf(current)
         if (pos >= 0) {
             (pickerList?.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(pos, 0)
@@ -314,20 +323,32 @@ class MultiViewFragment : Fragment() {
         state?.let { cellViews.getOrNull(it.selected)?.requestFocus() }
     }
 
-    private data class PickerItem(val label: String, val channelIndex: Int) // -1 = group header
+    private fun currentGroupIndices(): List<Int> {
+        val groups = MultiView.groups(channelGroups())
+        val group = groups.getOrNull(pickerGroupIndex) ?: return emptyList()
+        return MultiView.indicesInGroup(channelGroups(), group)
+    }
 
-    private fun pickerItems(): List<PickerItem> {
-        val items = mutableListOf<PickerItem>()
-        var lastGroup: String? = null
-        viewModel.listModel.forEachIndexed { i, m ->
-            val g = m.tv.group.ifBlank { "全部频道" }
-            if (g != lastGroup) {
-                items.add(PickerItem(g, -1))
-                lastGroup = g
-            }
-            items.add(PickerItem(m.tv.title, i))
+    /** Switch the picker's group; optionally move focus into the channel column. */
+    private fun selectPickerGroup(index: Int, focusChannels: Boolean) {
+        if (index == pickerGroupIndex && pickerList?.adapter != null) {
+            if (focusChannels) focusFirstChannel()
+            return
         }
-        return items
+        val previous = pickerGroupIndex
+        pickerGroupIndex = index
+        // Item-level notify only: a full refresh would drop remote focus.
+        pickerGroupList?.adapter?.notifyItemChanged(previous)
+        pickerGroupList?.adapter?.notifyItemChanged(index)
+        pickerList?.adapter = PickerAdapter()
+        (pickerList?.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+        if (focusChannels) focusFirstChannel()
+    }
+
+    private fun focusFirstChannel() {
+        pickerList?.post {
+            pickerList?.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+        }
     }
 
     private fun buildPicker(): LinearLayout {
@@ -337,7 +358,7 @@ class MultiViewFragment : Fragment() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xE61A1A1A.toInt())
             layoutParams = FrameLayout.LayoutParams(
-                (resources.displayMetrics.widthPixels * 0.42).toInt(),
+                (resources.displayMetrics.widthPixels * 0.56).toInt(),
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END
             )
             visibility = View.GONE
@@ -348,72 +369,91 @@ class MultiViewFragment : Fragment() {
             setPadding((16 * density).toInt(), (12 * density).toInt(),
                 (16 * density).toInt(), (12 * density).toInt())
         }
-        pickerList = RecyclerView(ctx).apply {
-            layoutManager = LinearLayoutManager(ctx)
+        // Left: group column. Right: channels of the selected group.
+        // DPAD left/right moves focus between the two columns.
+        val columns = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
+        pickerGroupList = RecyclerView(ctx).apply {
+            layoutManager = LinearLayoutManager(ctx)
+            setBackgroundColor(0x66000000)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.38f)
+        }
+        pickerList = RecyclerView(ctx).apply {
+            layoutManager = LinearLayoutManager(ctx)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.62f)
+        }
+        columns.addView(pickerGroupList)
+        columns.addView(pickerList)
         panel.addView(pickerHeader)
-        panel.addView(pickerList)
+        panel.addView(columns)
         pickerPanel = panel
         return panel
     }
 
-    private inner class PickerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        private val items = pickerItems()
-        override fun getItemCount() = items.size
-        override fun getItemViewType(position: Int) =
-            if (items[position].channelIndex < 0) 0 else 1
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val tv = TextView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                val d = resources.displayMetrics.density
-                setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
-                if (viewType == 0) {
-                    textSize = 13f
-                    setTextColor(0xFF00BFA5.toInt())
-                } else {
-                    textSize = 16f
-                    setTextColor(Color.WHITE)
-                    isFocusable = true
-                    isClickable = true
-                }
-            }
-            return object : RecyclerView.ViewHolder(tv) {}
+    private fun pickerRow(parent: ViewGroup, textSizeSp: Float): TextView =
+        TextView(parent.context).apply {
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            val d = resources.displayMetrics.density
+            setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
+            textSize = textSizeSp
+            setTextColor(Color.WHITE)
+            isFocusable = true
+            isClickable = true
         }
 
+    private inner class PickerGroupAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private val groups = MultiView.groups(channelGroups())
+        override fun getItemCount() = groups.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            object : RecyclerView.ViewHolder(pickerRow(parent, 15f)) {}
+
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            val item = items[position]
             val tv = holder.itemView as TextView
-            if (item.channelIndex < 0) {
-                tv.text = item.label
-                return
+            tv.text = groups[position]
+            fun bg(hasFocus: Boolean) = when {
+                hasFocus -> 0xFF00897B.toInt()
+                position == pickerGroupIndex -> 0xFF00695C.toInt()
+                else -> Color.TRANSPARENT
             }
-            val st = state
-            val marks = st?.cellsPlaying(item.channelIndex)
-                ?.joinToString("") { " ▶格${it + 1}" } ?: ""
-            tv.text = item.label + marks
-            tv.setBackgroundColor(
-                if (st != null && st.channels[st.selected] == item.channelIndex)
-                    0xFF00695C.toInt() else Color.TRANSPARENT
-            )
+            tv.setBackgroundColor(bg(tv.hasFocus()))
             tv.setOnFocusChangeListener { v, hasFocus ->
-                v.setBackgroundColor(
-                    when {
-                        hasFocus -> 0xFF00897B.toInt()
-                        st != null && st.channels[st.selected] == item.channelIndex ->
-                            0xFF00695C.toInt()
-                        else -> Color.TRANSPARENT
-                    }
-                )
+                v.setBackgroundColor(bg(hasFocus))
+                // Focusing a group (remote up/down) previews its channels.
+                if (hasFocus) selectPickerGroup(position, focusChannels = false)
             }
+            tv.setOnClickListener { selectPickerGroup(position, focusChannels = true) }
+        }
+    }
+
+    private inner class PickerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private val items = currentGroupIndices()
+        override fun getItemCount() = items.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            object : RecyclerView.ViewHolder(pickerRow(parent, 16f)) {}
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val channelIndex = items[position]
+            val tv = holder.itemView as TextView
+            val st = state
+            val marks = st?.cellsPlaying(channelIndex)
+                ?.joinToString("") { " ▶格${it + 1}" } ?: ""
+            tv.text = (viewModel.listModel.getOrNull(channelIndex)?.tv?.title ?: "") + marks
+            fun bg(hasFocus: Boolean) = when {
+                hasFocus -> 0xFF00897B.toInt()
+                st != null && st.channels[st.selected] == channelIndex -> 0xFF00695C.toInt()
+                else -> Color.TRANSPARENT
+            }
+            tv.setBackgroundColor(bg(tv.hasFocus()))
+            tv.setOnFocusChangeListener { v, hasFocus -> v.setBackgroundColor(bg(hasFocus)) }
             tv.setOnClickListener {
                 val s2 = state ?: return@setOnClickListener
-                if (s2.pickChannel(item.channelIndex, viewModel.listModel.size)) {
+                if (s2.pickChannel(channelIndex, viewModel.listModel.size)) {
                     pickerPanel?.visibility = View.GONE
                     playCell(s2.selected)
                     cellViews.getOrNull(s2.selected)?.requestFocus()
@@ -457,6 +497,7 @@ class MultiViewFragment : Fragment() {
         grid = null
         pickerPanel = null
         pickerList = null
+        pickerGroupList = null
         pickerHeader = null
         super.onDestroyView()
     }

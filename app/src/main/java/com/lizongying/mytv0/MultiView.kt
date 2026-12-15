@@ -64,6 +64,26 @@ object MultiView {
             (0 until count).filter { channels[it] == index }
     }
 
+    /** Group name shown for channels whose source has no group. */
+    const val UNGROUPED = "全部频道"
+
+    fun groupName(raw: String): String = raw.ifBlank { UNGROUPED }
+
+    /** Distinct groups in first-appearance order (source order preserved). */
+    fun groups(channelGroups: List<String>): List<String> =
+        channelGroups.map { groupName(it) }.distinct()
+
+    /** Channel indices belonging to [group], in source order. */
+    fun indicesInGroup(channelGroups: List<String>, group: String): List<Int> =
+        channelGroups.indices.filter { groupName(channelGroups[it]) == group }
+
+    /** Index into [groups] of the group containing [channelIndex]; 0 if unknown. */
+    fun groupIndexOf(channelGroups: List<String>, channelIndex: Int): Int {
+        if (channelIndex !in channelGroups.indices) return 0
+        val g = groupName(channelGroups[channelIndex])
+        return groups(channelGroups).indexOf(g).coerceAtLeast(0)
+    }
+
     enum class TapAction { SELECT, OPEN_PICKER, FULLSCREEN }
 
     /**
