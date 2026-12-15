@@ -177,8 +177,18 @@ object MultiView {
     fun failedText(title: String): String =
         "$title 播放失败\n所有线路都试过了\nOK 选台，频道+/- 换台"
 
-    /** Stagger cell starts so decoders/network do not all init at once. */
-    fun startDelayMs(cell: Int): Long = cell.coerceAtLeast(0) * 500L
+    /** Stagger cell starts so decoders/network do not all init at once.
+     * 4-view staggers wider: N1 decoder init is slow and simultaneous
+     * starts left later cells black. */
+    fun startDelayMs(cell: Int, count: Int = 2): Long =
+        cell.coerceAtLeast(0) * if (count == 4) 800L else 700L
+
+    /** First no-frame timeout: rebind the surface once before switching
+     * lines. Field evidence: toggling 2->4 (which rebuilt surfaces) made
+     * cell 2 appear, so the stream/decoder were fine, the surface was
+     * stale. Rebinding mimics that without a layout switch. */
+    fun shouldRebindSurface(firstFrameRendered: Boolean, rebindUsed: Boolean): Boolean =
+        !firstFrameRendered && !rebindUsed
 
     /** Spatial remote navigation in the 2-column grid, clamped at edges. */
     fun moveSelection(selected: Int, count: Int, dx: Int, dy: Int): Int {

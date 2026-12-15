@@ -209,7 +209,12 @@ class MultiViewTest {
         assertTrue(MultiView.failedText("CCTV6").contains("OK 选台"))
         // Staggered starts.
         assertEquals(0L, MultiView.startDelayMs(0))
-        assertEquals(1500L, MultiView.startDelayMs(3))
+        assertEquals(700L, MultiView.startDelayMs(1, 2))
+        assertEquals(2400L, MultiView.startDelayMs(3, 4))
+        // No first frame: rebind surface once, then line failover.
+        assertTrue(MultiView.shouldRebindSurface(false, rebindUsed = false))
+        assertFalse(MultiView.shouldRebindSurface(false, rebindUsed = true))
+        assertFalse(MultiView.shouldRebindSurface(true, rebindUsed = false))
     }
 
     @Test

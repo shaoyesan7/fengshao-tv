@@ -76,6 +76,8 @@ class MultiViewFragment : Fragment() {
     private val cellTokens = mutableListOf<Int>()
     private val cellSurfaceFallbackUsed = mutableListOf<Boolean>()
     private val cellIsTexture = mutableListOf<Boolean>()
+    private val cellRebindUsed = mutableListOf<Boolean>()
+    private val rowViews = mutableListOf<LinearLayout>()
     private val cellResolutions = mutableListOf<String>()
     private var lastTapCell = -1
     private var lastTapTime = 0L
@@ -196,6 +198,8 @@ class MultiViewFragment : Fragment() {
         cellTokens.clear()
         cellSurfaceFallbackUsed.clear()
         cellIsTexture.clear()
+        cellRebindUsed.clear()
+        rowViews.clear()
         cellResolutions.clear()
     }
 
@@ -240,9 +244,16 @@ class MultiViewFragment : Fragment() {
         cellTokens.clear()
         cellSurfaceFallbackUsed.clear()
         cellIsTexture.clear()
+        cellRebindUsed.clear()
+        rowViews.clear()
         cellResolutions.clear()
 
-        val rows = if (st.count == 4) 2 else 1
+        // Always build 4 cells in 2 rows; 2-view hides row 2. Toggling
+        // 2<->4 then only shows/hides a row instead of destroying and
+        // recreating every TextureView (field bug: cell 2 only appeared
+        // after a 2->4 toggle rebuilt its surface; cells 3/4 then had to
+        // fight already-running decoders from a cold rebuild).
+        val rows = 2
         val cols = 2
         var cell = 0
         for (r in 0 until rows) {
@@ -312,6 +323,7 @@ class MultiViewFragment : Fragment() {
                 cellTokens.add(0)
                 cellSurfaceFallbackUsed.add(false)
                 cellIsTexture.add(true)
+                cellRebindUsed.add(false)
                 cellResolutions.add("")
                 // Players are created lazily in playCell: empty cells must
                 // not hold decoder/memory budget on a 2GB box.
@@ -322,15 +334,21 @@ class MultiViewFragment : Fragment() {
                 cellAudioOn.add(false)
             }
             layout.addView(row)
+            rowViews.add(row)
         }
+        applyCountVisibility()
         applySelection()
-        // Stagger starts: simultaneous decoder init + network burst is what
-        // froze cell 0 / blacked cell 1 on the N1.
-        for (i in 0 until st.count) {
-            val cell = i
-            layout.postDelayed({
-                if (active && gen == generation) playCell(cell)
-            }, MultiView.startDelayMs(cell))
+        // Start only after first layout (TextureViews measured), then
+        // stagger per cell: starting into a 0-size surface on entry is
+        // what left cell 2 black until a layout toggle rebuilt it.
+        layout.post {
+            if (!active || gen != generation) return@post
+            for (i in 0 until st.count) {
+                val cell = i
+                layout.postDelayed({
+                    if (active && gen == generation) playCell(cell)
+                }, MultiView.startDelayMs(cell, st.count))
+            }
         }
         layout.post {
             if (active && gen == generation) {
@@ -459,21 +477,12 @@ class MultiViewFragment : Fragment() {
         val player = players.getOrNull(cell) ?: createPlayer(cell)
         if (cell < cellResolutions.size) cellResolutions[cell] = ""
         if (cell < cellFirstFrame.size) cellFirstFrame[cell] = false
+        if (cell < cellRebindUsed.size) cellRebindUsed[cell] = false
         val token = (cellTokens.getOrElse(cell) { 0 }) + 1
         if (cell < cellTokens.size) cellTokens[cell] = token
         titleViews.getOrNull(cell)?.text = source.tv.title
         showStatus(cell, MultiView.loadingText(source.tv.title, line, source.tv.uris.size))
-        // Watchdog: dead backup lines often hang in BUFFERING with no
-        // error callback, and a starved decoder can report a video size
-        // yet render nothing. No first frame in time = switch line.
-        statusViews.getOrNull(cell)?.postDelayed({
-            if (active && cellTokens.getOrElse(cell) { -1 } == token &&
-                cellFirstFrame.getOrElse(cell) { true } == false &&
-                state?.isEmpty(cell) == false
-            ) {
-                failover(cell, "线路 ${line + 1} ${MultiView.firstFrameTimeoutMs() / 1000} 秒无画面")
-            }
-        }, MultiView.firstFrameTimeoutMs())
+        scheduleWatchdog(cell, token, line)
         // Clone the model so multi-view playback never disturbs the main
         // player's ready/errInfo observers or catchup state. setReady()
         // on the clone applies tv.videoIndex (the chosen line); it has no
@@ -496,6 +505,34 @@ class MultiViewFragment : Fragment() {
             Log.e(TAG, "cell $cell play failed", e)
             failover(cell, "线路 ${line + 1} 启动失败（${e.javaClass.simpleName}）")
         }
+    }
+
+    // Watchdog: dead backup lines often hang in BUFFERING with no error
+    // callback, and a starved decoder can report a video size yet render
+    // nothing. First timeout rebinds the surface once (the 2->4 toggle
+    // that used to fix cell 2 did exactly that); second switches line.
+    private fun scheduleWatchdog(cell: Int, token: Int, line: Int) {
+        statusViews.getOrNull(cell)?.postDelayed({
+            if (!active || cellTokens.getOrElse(cell) { -1 } != token ||
+                cellFirstFrame.getOrElse(cell) { true } ||
+                state?.isEmpty(cell) != false
+            ) return@postDelayed
+            if (MultiView.shouldRebindSurface(false, cellRebindUsed.getOrElse(cell) { true })) {
+                cellRebindUsed[cell] = true
+                showStatus(cell, "画面未出，重新连接画面…")
+                val view = playerViews.getOrNull(cell)
+                val player = players.getOrNull(cell)
+                runCatching { view?.player = null }
+                view?.postDelayed({
+                    if (active && cellTokens.getOrElse(cell) { -1 } == token) {
+                        runCatching { view.player = player }
+                    }
+                }, 200)
+                scheduleWatchdog(cell, token, line)
+            } else {
+                failover(cell, "线路 ${line + 1} ${MultiView.firstFrameTimeoutMs() / 1000} 秒无画面")
+            }
+        }, MultiView.firstFrameTimeoutMs())
     }
 
     private fun showStatus(cell: Int, text: String) {
@@ -859,10 +896,37 @@ class MultiViewFragment : Fragment() {
         playCell(st.selected)
     }
 
+    private fun applyCountVisibility() {
+        val st = state ?: return
+        rowViews.getOrNull(1)?.visibility = if (st.count == 4) View.VISIBLE else View.GONE
+    }
+
     fun toggleCount() {
         val st = state ?: return
         SP.multiCount = st.toggleCount()
-        rebuild()
+        // No rebuild: working cells keep their surfaces/players.
+        applyCountVisibility()
+        applySelection()
+        if (st.count == 4) {
+            // New cells are empty (pick your own); stagger their status/
+            // start so decoder inits never collide with running cells.
+            for (cell in 2..3) {
+                grid?.postDelayed({
+                    if (active && state?.count == 4) playCell(cell)
+                }, MultiView.startDelayMs(cell - 2, 4) + 400)
+            }
+        } else {
+            for (cell in 2..3) {
+                players.getOrNull(cell)?.let {
+                    runCatching { it.stop() }
+                    runCatching { it.clearMediaItems() }
+                    runCatching { it.release() }
+                }
+                if (cell < players.size) players[cell] = null
+                playerViews.getOrNull(cell)?.player = null
+            }
+        }
+        cellViews.getOrNull(st.selected)?.requestFocus()
         refreshTouchBar()
         "${st.count}画面".showToast()
     }
