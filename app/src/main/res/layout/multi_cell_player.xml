@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Multi-view cell: SurfaceView surface (surface_type has no runtime
-     setter in Media3, XML only). 1053: back from TextureView -- on the
+     setter in Media3, XML only). 1053: back from TextureView: on the
      N1 (Mali-450) GPU-compositing 4x1080p textures stuttered and
      distorted audio, while SurfaceView lets the hardware decoder write
      straight to a display overlay plane (what smooth players on this
