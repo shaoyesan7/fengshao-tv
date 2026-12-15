@@ -58,14 +58,43 @@ class SubscriptionsTest {
                 ),
             )
         )
-        assertEquals(4, merged.size)
-        val cctv1 = merged.first { it.name == "CCTV1" && it.group == "央视" }
-        assertEquals(listOf("http://a/1", "http://b/1"), cctv1.uris)
+        // 同名不同分组也合一条（2026-12-15 三台重复条目修复）
+        assertEquals(3, merged.size)
+        val cctv1 = merged.first { it.name == "CCTV1" }
+        assertEquals("央视", cctv1.group)
+        assertEquals(listOf("http://a/1", "http://b/1", "http://b/other"), cctv1.uris)
         assertEquals("CCTV1", cctv1.tvgId)
         assertEquals("http://b/catchup", cctv1.catchupSource)
         // order: first subscription first
         assertEquals("辽宁卫视", merged[1].name)
-        assertEquals("湖南卫视", merged[3].name)
+        assertEquals("湖南卫视", merged[2].name)
+    }
+
+    @Test
+    fun mergeChannelsLiaoningDuplicatesBecomeOne() {
+        // 真机形态：分组不同 + 异名 + tvg-id 变体，三台各合一条多线。
+        val merged = Subscriptions.mergeChannels(
+            listOf(
+                listOf(
+                    tv("辽宁宜佳购物", "辽宁地方", "http://a/yijia", tvgId = "辽宁宜佳购物"),
+                    tv("辽宁教育青少", "辽宁地方", "http://a/qingshao", tvgId = "辽宁教育青少"),
+                    tv("辽宁体育", "辽宁地方", "http://a/tiyu-hd", tvgId = "辽宁体育休闲"),
+                ),
+                listOf(
+                    tv("宜佳购物", "☘️辽宁频道", "http://b/yijia"),
+                    tv("辽宁青少", "☘️辽宁频道", "http://b/qingshao", tvgId = "辽宁教育青少"),
+                    tv("辽宁体育", "☘️辽宁频道", "http://b/tiyu", tvgId = "辽宁体育"),
+                    tv("辽宁都市", "辽宁地方", "http://a/dushi"),
+                ),
+            )
+        )
+        assertEquals(4, merged.size)
+        assertEquals(listOf("http://a/yijia", "http://b/yijia"),
+            merged.first { it.name == "辽宁宜佳购物" }.uris)
+        assertEquals(listOf("http://a/qingshao", "http://b/qingshao"),
+            merged.first { it.name == "辽宁教育青少" }.uris)
+        assertEquals(listOf("http://a/tiyu-hd", "http://b/tiyu"),
+            merged.first { it.name == "辽宁体育" }.uris)
     }
 
     @Test

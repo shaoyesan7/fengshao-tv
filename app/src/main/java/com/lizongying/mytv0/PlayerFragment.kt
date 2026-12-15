@@ -139,32 +139,43 @@ class PlayerFragment : Fragment() {
 
                 val tv = tvModel!!
 
-                if (tv.isCatchup && tv.retryTimes >= 2) {
-                    // Catch-up URL rejected: go back to live instead of
-                    // hammering the same address (looks like a hang/crash).
-                    tv.playLive()
-                    tv.retryTimes = 0
-                    "回看播放失败，已回到直播".showToast()
-                    tv.setReady(true)
-                } else if (tv.retryTimes < tv.retryMaxTimes) {
-                    var last = true
-                    if (tv.getSourceTypeDefault() == SourceType.UNKNOWN) {
-                        last = tv.nextSourceType()
-                    }
-                    tv.setReady(true)
-                    if (last) {
-                        tv.retryTimes++
-                    }
-                    Log.i(
-                        TAG,
-                        "retry ${tv.videoIndex.value} ${tv.getSourceTypeCurrent()} ${tv.retryTimes}/${tv.retryMaxTimes}"
-                    )
-                } else {
-                    if (!tv.isLastVideo()) {
-                        tv.nextVideo()
-                        tv.setReady(true)
+                // 每线重试 2 次→自动切未试过的备用线→全线失败才显示
+                // 错误页（错误页不锁按键/触摸，见 PlaybackError）。
+                tv.triedLines.add(tv.videoIndexValue)
+                val nextLine = PlaybackError.nextUntriedLine(
+                    tv.videoIndexValue, tv.tv.uris.size, tv.triedLines
+                )
+                when (PlaybackError.decide(tv.isCatchup, tv.retryTimes, nextLine >= 0)) {
+                    PlaybackError.Action.BACK_TO_LIVE -> {
+                        tv.playLive()
                         tv.retryTimes = 0
-                    } else {
+                        tv.triedLines.clear()
+                        "回看播放失败，已回到直播".showToast()
+                        tv.setReady(true)
+                    }
+                    PlaybackError.Action.RETRY_SAME_LINE -> {
+                        var last = true
+                        if (tv.getSourceTypeDefault() == SourceType.UNKNOWN) {
+                            last = tv.nextSourceType()
+                        }
+                        tv.setReady(true)
+                        if (last) {
+                            tv.retryTimes++
+                        }
+                        Log.i(
+                            TAG,
+                            "retry ${tv.videoIndex.value} ${tv.getSourceTypeCurrent()} ${tv.retryTimes}/${tv.retryMaxTimes}"
+                        )
+                    }
+                    PlaybackError.Action.NEXT_LINE -> {
+                        Log.i(TAG, "line ${tv.videoIndexValue} dead, auto switch to $nextLine")
+                        if (tv.switchToLine(nextLine)) {
+                            tv.setReady(true)
+                        } else {
+                            tv.setErrInfo(R.string.play_error.getString())
+                        }
+                    }
+                    PlaybackError.Action.SHOW_ERROR -> {
                         tv.setErrInfo(R.string.play_error.getString())
                     }
                 }

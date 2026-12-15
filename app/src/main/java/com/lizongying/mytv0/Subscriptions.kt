@@ -70,30 +70,46 @@ object Subscriptions {
 
     /**
      * Merge channel lists from many subscriptions into one table.
-     * Same group + same name = same channel: urls merge as extra lines
+     * Same normalized name (or tvg-id) = same channel regardless of
+     * group: urls merge as extra lines
      * (deduped, capped), catchup/logo/tvg-id/headers take the first
      * non-empty (a line with catchup wins for catchup fields).
      * First-appearance order is preserved, so earlier subscriptions
      * (the user's main one first) keep their ordering.
      */
     fun mergeChannels(lists: List<List<TV>>): List<TV> {
-        val byKey = LinkedHashMap<String, TV>()
+        // 同台判定不看分组：归一化名字相同、或 tvg-id 归一化相同，
+        // 即同一频道（不同源分组/异名写法见 ChannelName）。先到者
+        // 的分组与顺序保留，线路按到达顺序合并。
+        val merged = mutableListOf<TV>()
+        val byNameKey = mutableMapOf<String, Int>()
+        val byIdKey = mutableMapOf<String, Int>()
         for (list in lists) {
             for (tv in list) {
-                val name = tv.name.ifEmpty { tv.title }.trim()
-                if (name.isEmpty() || tv.uris.isEmpty()) continue
-                val key = tv.group.trim() + "|" + name.lowercase()
-                val cur = byKey[key]
-                if (cur == null) {
-                    if (byKey.size >= MAX_CHANNELS) continue
-                    byKey[key] = tv.copy(
-                        name = name,
-                        uris = tv.uris.distinct().take(MAX_LINES_PER_CHANNEL),
+                val rawName = tv.name.ifEmpty { tv.title }.trim()
+                if (rawName.isEmpty() || tv.uris.isEmpty()) continue
+                val nameKey = ChannelName.key(rawName)
+                val idKey = ChannelName.key(tv.tvgId)
+                val idx = byNameKey[nameKey]
+                    ?: if (idKey.isNotEmpty()) byIdKey[idKey] else null
+                if (idx == null) {
+                    if (merged.size >= MAX_CHANNELS) continue
+                    byNameKey[nameKey] = merged.size
+                    if (idKey.isNotEmpty()) byIdKey[idKey] = merged.size
+                    merged.add(
+                        tv.copy(
+                            name = ChannelName.displayName(rawName),
+                            title = ChannelName.displayName(rawName),
+                            uris = tv.uris.distinct().take(MAX_LINES_PER_CHANNEL),
+                        )
                     )
                 } else {
+                    val cur = merged[idx]
+                    byNameKey.putIfAbsent(nameKey, idx)
+                    if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, idx)
                     val uris = (cur.uris + tv.uris).distinct()
                         .take(MAX_LINES_PER_CHANNEL)
-                    byKey[key] = cur.copy(
+                    merged[idx] = cur.copy(
                         uris = uris,
                         logo = cur.logo.ifEmpty { tv.logo },
                         tvgId = cur.tvgId.ifEmpty { tv.tvgId },
@@ -106,7 +122,7 @@ object Subscriptions {
                 }
             }
         }
-        return byKey.values.toList()
+        return merged
     }
 
     /** Clip programmes to [now-7d, now+7d]; sorted + deduped. */

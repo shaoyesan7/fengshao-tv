@@ -26,7 +26,10 @@ import kotlin.math.min
 
 class TVModel(var tv: TV) : ViewModel() {
     var retryTimes = 0
-    var retryMaxTimes = 10
+    var retryMaxTimes = com.lizongying.mytv0.PlaybackError.MAX_RETRIES_PER_LINE
+
+    /** 本轮已失败过的线路下标；切台/手动换线时清空。 */
+    val triedLines = mutableSetOf<Int>()
     var programUpdateTime = 0L
 
     private var _groupIndex = 0
@@ -162,6 +165,7 @@ class TVModel(var tv: TV) : ViewModel() {
         if (!retry) {
             setErrInfo("")
             retryTimes = 0
+            triedLines.clear()
 
             _videoIndex.value = max(0, min(tv.uris.size - 1, tv.videoIndex))
             sourceTypeIndex =
@@ -236,6 +240,7 @@ class TVModel(var tv: TV) : ViewModel() {
 
     fun confirmVideoIndex() {
         tv.videoIndex = videoIndexValue
+        triedLines.clear()
     }
 
     @OptIn(UnstableApi::class)
@@ -276,6 +281,17 @@ class TVModel(var tv: TV) : ViewModel() {
 
             else -> null
         }
+    }
+
+    /** 自动切到指定备用线（错误兜底）；下标无效返回 false。 */
+    fun switchToLine(index: Int): Boolean {
+        if (index < 0 || index >= tv.uris.size) return false
+        playLive()
+        _videoIndex.value = index
+        tv.videoIndex = index
+        sourceTypeList = listOf(SourceType.UNKNOWN)
+        retryTimes = 0
+        return true
     }
 
     fun isLastVideo(): Boolean {

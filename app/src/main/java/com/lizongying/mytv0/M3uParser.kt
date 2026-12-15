@@ -38,7 +38,27 @@ object M3uParser {
         var epgUrl: String? = null
 
         val l = mutableListOf<TV>()
-        val tvMap = mutableMapOf<String, List<TV>>()
+        // 同台合并：归一化名字或 tvg-id 相同即一条（分组不同也合，
+        // 见 ChannelName），保首现顺序。
+        val groups = mutableListOf<MutableList<TV>>()
+        val byNameKey = mutableMapOf<String, Int>()
+        val byIdKey = mutableMapOf<String, Int>()
+        fun addChannel(ch: TV) {
+            if (ch.name.isEmpty() && ch.title.isEmpty()) return
+            val nameKey = ChannelName.key(ch.name.ifEmpty { ch.title })
+            val idKey = ChannelName.key(ch.tvgId)
+            val idx = byNameKey[nameKey]
+                ?: if (idKey.isNotEmpty()) byIdKey[idKey] else null
+            if (idx == null) {
+                byNameKey[nameKey] = groups.size
+                if (idKey.isNotEmpty()) byIdKey[idKey] = groups.size
+                groups.add(mutableListOf(ch))
+            } else {
+                byNameKey.putIfAbsent(nameKey, idx)
+                if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, idx)
+                groups[idx].add(ch)
+            }
+        }
 
         var tv = TV()
         for (line in lines) {
@@ -51,11 +71,7 @@ object M3uParser {
                 headerCatchup = attr(catchupRegex, trimmedLine)
                 headerCatchupSource = attr(catchupSourceRegex, trimmedLine)
             } else if (trimmedLine.startsWith("#EXTINF")) {
-                val key = tv.group + tv.name
-                if (key.isNotEmpty()) {
-                    tvMap[key] =
-                        if (!tvMap.containsKey(key)) listOf(tv) else tvMap[key]!! + tv
-                }
+                addChannel(tv)
                 tv = TV()
                 val info = trimmedLine.split(",")
                 tv.title = info.last().trim()
@@ -89,20 +105,23 @@ object M3uParser {
                 }
             }
         }
-        val key = tv.group + tv.name
-        if (key.isNotEmpty()) {
-            tvMap[key] = if (!tvMap.containsKey(key)) listOf(tv) else tvMap[key]!! + tv
-        }
-        for ((_, tvs) in tvMap) {
+        addChannel(tv)
+        for (tvs in groups) {
             // 同组同名多条不同 URL 全保留为多线路（新线在前）；
             // 只去掉完全重复的 URL，保序。
             val uris = tvs.map { t -> t.uris }.flatten().distinct()
             val t0 = tvs[0]
             val withCatchup = tvs.firstOrNull { it.catchupSource.isNotEmpty() }
+            val display = ChannelName.displayName(t0.name.ifEmpty { t0.title })
             l.add(
                 TV(
-                    -1, t0.name, t0.title, "", t0.logo, "", uris, 0,
-                    t0.headers, t0.group, SourceType.UNKNOWN, t0.number,
+                    -1, display, display, "",
+                    tvs.firstOrNull { it.logo.isNotEmpty() }?.logo ?: "",
+                    "", uris, 0,
+                    tvs.firstOrNull { it.headers != null }?.headers,
+                    tvs.firstOrNull { it.group.isNotEmpty() }?.group ?: "",
+                    SourceType.UNKNOWN,
+                    tvs.firstOrNull { it.number >= 0 }?.number ?: -1,
                     emptyList(),
                     withCatchup?.catchup ?: t0.catchup,
                     withCatchup?.catchupSource ?: "",

@@ -29,7 +29,8 @@ class ErrorFragment : Fragment() {
 
         binding.msg.textSize = application.px2PxFont(binding.msg.textSize)
 
-        _binding = ErrorBinding.inflate(inflater, container, false)
+        binding.root.isClickable = false
+        binding.root.isFocusable = false
         return binding.root
     }
 

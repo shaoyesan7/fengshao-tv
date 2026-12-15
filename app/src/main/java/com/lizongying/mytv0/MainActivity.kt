@@ -242,7 +242,10 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         Log.i(TAG, "${tvModel.tv.title} ${tvModel.errInfo.value.toString()}")
                         hideFragment(playerFragment)
-                        errorFragment.setMsg(tvModel.errInfo.value.toString())
+                        errorFragment.setMsg(
+                            tvModel.errInfo.value.toString() +
+                                "\n上下换台 · OK快捷条 · 左键频道列表"
+                        )
                         showFragment(errorFragment)
                     }
                 }
@@ -280,11 +283,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun errorPageGestureActive(): Boolean =
+        errorFragment.isAdded && !errorFragment.isHidden &&
+            !panelVisible() && !quickBarVisible() && !multiViewFragment.active &&
+            ::gestureDetector.isInitialized
+
     override fun onTouchEvent(event: MotionEvent?): Boolean {
-        if (event != null) {
+        // 错误页时手势已在 dispatchTouchEvent 喂过，避免重复触发
+        // （单击快捷条会被开关两次）。
+        if (event != null && !errorPageGestureActive()) {
             gestureDetector.onTouchEvent(event)
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
+        // 播放错误页显示且无面板时，触摸手势（单击快捷条/上下滑换台/
+        // 长按节目单）必须照常可用，不能被错误页子视图吞掉。
+        if (event != null && errorPageGestureActive()) {
+            gestureDetector.onTouchEvent(event)
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     private inner class GestureListener(context: Context) :
@@ -636,16 +655,15 @@ class MainActivity : AppCompatActivity() {
             supportFragmentManager.beginTransaction()
                 .add(R.id.main_browse_fragment, fragment)
                 .commitAllowingStateLoss()
-            return
+        } else if (fragment.isHidden) {
+            supportFragmentManager.beginTransaction()
+                .show(fragment)
+                .commitAllowingStateLoss()
         }
-
-        if (!fragment.isHidden) {
-            return
-        }
-
-        supportFragmentManager.beginTransaction()
-            .show(fragment)
-            .commitAllowingStateLoss()
+        // 所有 fragment 共用一个容器，显示顺序即层级：后显示的必须置顶，
+        // 否则全屏错误页会盖住先打开的频道列表/快捷条，看起来像锁死
+        // （2026-12-15 辽宁移动播放错误后切不了台真机 bug）。
+        window.decorView.post { fragment.view?.bringToFront() }
     }
 
     private fun hideFragment(fragment: Fragment) {
