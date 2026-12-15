@@ -147,7 +147,7 @@ class MainViewModel : ViewModel() {
             for (data in parsed) {
                 for (ch in data.channels) {
                     val names = channelNames.getOrPut(ch.id) { mutableListOf() }
-                    for (n in ch.displayNames) if (n !in names) names.add(n)
+                    for (n in ch.names) if (n !in names) names.add(n)
                 }
             }
             val channels = (channelNames.keys + mergedProgrammes.keys).distinct()

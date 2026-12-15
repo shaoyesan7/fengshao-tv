@@ -40,6 +40,19 @@ android {
         }
     }
 
+    // ABI splits: arm64 (K60) + armv7 (N1) + universal fallback.
+    // Same package/signing/versionCode across splits and build types,
+    // so a slim split installs over the debug universal (and back)
+    // keeping config; wrong-ABI package simply refuses to install.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("fengshao")
@@ -130,14 +143,24 @@ dependencies {
 
 // Gate: no APK unless unit tests pass (CI runs assembleDebug only,
 // so bind the test task here instead of editing the workflow).
-// Slim coexistence (evaluated, not coupled to debug build): release
-// type above has R8 + resource shrinking and ABI splits are on, so
-// assembleRelease produces slim arm64/armv7 packages with the same
-// package/signing/versionCode as debug. Coupling assembleRelease
-// into assembleDebug failed CI (run28/29), so slim packages are
-// built separately; debug universal remains the fallback.
+// Slim coexistence: release type has R8 + resource shrinking, ABI
+// splits are on, and signing/package/versionCode match debug, so the
+// slim arm64/armv7 release packages install over the debug universal
+// (and back) keeping config. CI only runs assembleDebug and uploads
+// the debug output dir, so copy the slim release APKs in there with
+// a slim- prefix; debug universal remains the fallback package.
+val copySlimApks = tasks.register<Copy>("copySlimApks") {
+    dependsOn("assembleRelease")
+    mustRunAfter("assembleDebug")
+    from(layout.buildDirectory.dir("outputs/apk/release"))
+    into(layout.buildDirectory.dir("outputs/apk/debug"))
+    include("*.apk")
+    rename { "slim-$it" }
+}
+
 tasks.configureEach {
     if (name == "assembleDebug") {
         dependsOn("testDebugUnitTest")
+        finalizedBy(copySlimApks)
     }
 }
