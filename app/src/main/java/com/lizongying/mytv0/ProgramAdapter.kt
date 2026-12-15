@@ -108,7 +108,7 @@ class ProgramAdapter(
         RecyclerView.ViewHolder(binding.root) {
 
         fun bindTitle(epg: EPG, hasCatchup: Boolean = false) {
-            val mark = if (hasCatchup && epg.beginTime <= Utils.getDateTimestamp()) " ↺" else 
+            val mark = if (hasCatchup && epg.beginTime <= Utils.getDateTimestamp()) " ↺" else ""
             binding.title.text = "${Utils.getDateFormat("HH:mm", epg.beginTime)}-${
                 Utils.getDateFormat(
                     "HH:mm",

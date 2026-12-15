@@ -83,10 +83,16 @@ class TVModel(var tv: TV) : ViewModel() {
 
     fun playCatchup(epg: EPG): Boolean {
         val live = tv.uris.firstOrNull() ?: return false
-        val url = Catchup.buildUrl(
-            live, tv.catchup, tv.catchupSource,
-            epg.beginTime.toLong(), epg.endTime.toLong()
-        ) ?: return false
+        val url = try {
+            Catchup.buildUrl(
+                live, tv.catchup, tv.catchupSource,
+                epg.beginTime.toLong(), epg.endTime.toLong()
+            )
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        val scheme = Uri.parse(url).scheme?.lowercase()
+        if (scheme !in listOf("http", "https", "rtsp", "rtmp")) return false
         catchupUrl = url
         catchupTitle = epg.title
         setReady(keepCatchup = true)

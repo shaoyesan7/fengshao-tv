@@ -135,7 +135,14 @@ class PlayerFragment : Fragment() {
 
                 val tv = tvModel!!
 
-                if (tv.retryTimes < tv.retryMaxTimes) {
+                if (tv.isCatchup && tv.retryTimes >= 2) {
+                    // Catch-up URL rejected: go back to live instead of
+                    // hammering the same address (looks like a hang/crash).
+                    tv.playLive()
+                    tv.retryTimes = 0
+                    "回看播放失败，已回到直播".showToast()
+                    tv.setReady(true)
+                } else if (tv.retryTimes < tv.retryMaxTimes) {
                     var last = true
                     if (tv.getSourceTypeDefault() == SourceType.UNKNOWN) {
                         last = tv.nextSourceType()
@@ -170,9 +177,11 @@ class PlayerFragment : Fragment() {
     fun play(tvModel: TVModel) {
         this.tvModel = tvModel
         player?.run {
+          try {
             tvModel.getVideoUrl() ?: return
 
-            while (true) {
+            var guard = 0
+            while (guard++ < 20) {
                 val last = tvModel.isLastVideo()
                 val mediaItem = tvModel.getMediaItem()
                 if (mediaItem == null) {
@@ -192,6 +201,11 @@ class PlayerFragment : Fragment() {
                 prepare()
                 break
             }
+          } catch (e: Exception) {
+            Log.e(TAG, "play failed", e)
+            tvModel.playLive()
+            tvModel.setErrInfo(R.string.play_error.getString())
+          }
         }
     }
 

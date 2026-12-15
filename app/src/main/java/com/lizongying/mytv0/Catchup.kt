@@ -21,7 +21,14 @@ object Catchup {
         timeZone: TimeZone = TimeZone.getTimeZone("Asia/Shanghai"),
     ): String? {
         if (template.isEmpty() || liveUrl.isEmpty()) return null
-        val filled = fill(template, beginSec, endSec, timeZone)
+        val filled = try {
+            fill(template, beginSec, endSec, timeZone)
+        } catch (_: Exception) {
+            return null
+        }
+        // Unfilled placeholders mean an unknown template dialect; playing
+        // a URL with literal ${...} only earns a server error, so bail out.
+        if (filled.contains("\${") || filled.contains("{utc")) return null
         return when (mode.lowercase(Locale.ROOT)) {
             "append" -> appendTo(liveUrl, filled)
             // default / shift / flussonic / xc / unknown: template is the full address,
@@ -69,7 +76,14 @@ object Catchup {
     }
 
     private fun format(sec: Long, pattern: String, timeZone: TimeZone): String {
-        val sdf = SimpleDateFormat(pattern, Locale.ROOT)
+        // Some templates carry an unquoted 'T' (ISO style) which
+        // SimpleDateFormat rejects with IllegalArgumentException.
+        val safe = pattern.replace("T", "'T'")
+        val sdf = try {
+            SimpleDateFormat(safe, Locale.ROOT)
+        } catch (_: Exception) {
+            SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT)
+        }
         sdf.timeZone = timeZone
         return sdf.format(Date(sec * 1000))
     }

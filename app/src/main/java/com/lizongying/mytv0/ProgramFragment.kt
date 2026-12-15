@@ -112,11 +112,18 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
             return
         }
         if (!tvModel.hasCatchup) {
+            "该频道不支持回看".showToast()
             return
         }
         handler.removeCallbacks(hideRunnable)
-        if (tvModel.playCatchup(epg)) {
-            hideSelf()
+        try {
+            if (tvModel.playCatchup(epg)) {
+                hideSelf()
+            } else {
+                "回看地址生成失败".showToast()
+            }
+        } catch (_: Exception) {
+            "回看播放失败".showToast()
         }
     }
 
