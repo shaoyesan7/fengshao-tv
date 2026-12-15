@@ -246,13 +246,12 @@ class MultiViewFragment : Fragment() {
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     setBackgroundColor(Color.BLACK)
                 }
-                val playerView = PlayerView(requireContext()).apply {
-                    useController = false
+                // Inflated from XML: surface_type=texture_view has no runtime
+                // setter in Media3. TextureView per cell, because multiple
+                // SurfaceViews black out / freeze each other on the N1.
+                val playerView = (LayoutInflater.from(requireContext())
+                    .inflate(R.layout.multi_cell_player, frame, false) as PlayerView).apply {
                     isFocusable = false
-                    // TextureView per cell: multiple SurfaceViews black out /
-                    // freeze each other on the N1; textures composite safely.
-                    setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
-                    setShutterBackgroundColor(Color.BLACK)
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                     )
