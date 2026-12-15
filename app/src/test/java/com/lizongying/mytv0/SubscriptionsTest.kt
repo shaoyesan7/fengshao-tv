@@ -89,13 +89,55 @@ class SubscriptionsTest {
             "CCTV1" to listOf(
                 EPG("新闻联播-2023年", (now - 3600).toInt(), (now - 1800).toInt()),
                 EPG("晚间新闻", now.toInt(), (now + 1800).toInt()),
-                EPG("太远", (now + 4 * 24 * 3600).toInt(), (now + 4 * 24 * 3600 + 60).toInt()),
+                EPG("太远", (now + 8 * 24 * 3600).toInt(), (now + 8 * 24 * 3600 + 60).toInt()),
             ),
             "辽宁卫视" to listOf(EPG("辽宁新闻", now.toInt(), (now + 600).toInt())),
         )
         val merged = Subscriptions.mergeEpg(listOf(feed1, feed2), now)
         assertEquals(listOf("新闻联播", "晚间新闻"), merged["CCTV1"]!!.map { it.title })
         assertEquals(1, merged["辽宁卫视"]!!.size)
+    }
+
+    @Test
+    fun futurePreviewWindowSevenDays() {
+        // 过去7天回看保留，未来预告扩到7天（原3天）
+        assertEquals(7, Subscriptions.EPG_PAST_DAYS)
+        assertEquals(7, Subscriptions.EPG_FUTURE_DAYS)
+        val day = 24 * 3600L
+        // 北京时间 2026-12-15 20:00
+        val now = 1797336000L
+        fun at(offsetDays: Long, title: String) = EPG(
+            title,
+            (now + offsetDays * day).toInt(),
+            (now + offsetDays * day + 1800).toInt(),
+        )
+        val list = listOf(
+            at(-8, "过去第8天"),
+            at(-6, "过去第6天"),
+            at(0, "今天"),
+            at(3, "未来第3天"),
+            at(4, "未来第4天"),
+            at(6, "未来第6天"),
+            at(7, "未来第7天整点外"),
+            at(8, "未来第8天"),
+        )
+        val clipped = Subscriptions.clipWindow(list, now)
+        assertEquals(
+            listOf("过去第6天", "今天", "未来第3天", "未来第4天", "未来第6天"),
+            clipped.map { it.title },
+        )
+        // 节目单日期列随数据走：未来第6天必须有自己的日期格
+        val buckets = ProgramGuide.days(clipped)
+        assertEquals(5, buckets.size)
+        assertEquals(
+            ProgramGuide.dayStart(now + 6 * day),
+            buckets.last().dayStart,
+        )
+        // 合并层同窗口（多源池化后仍保留未来第6天）
+        val merged = Subscriptions.mergeEpg(
+            listOf(mapOf("CCTV1" to list)), now,
+        )
+        assertEquals(clipped.map { it.title }, merged["CCTV1"]!!.map { it.title })
     }
 
     @Test

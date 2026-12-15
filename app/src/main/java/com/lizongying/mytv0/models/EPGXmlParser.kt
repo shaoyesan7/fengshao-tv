@@ -3,6 +3,7 @@ package com.lizongying.mytv0.models
 import android.util.Xml
 import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.ProgramGuide
+import com.lizongying.mytv0.Subscriptions
 import com.lizongying.mytv0.Utils.getDateTimestamp
 import com.lizongying.mytv0.data.EPG
 import org.xmlpull.v1.XmlPullParser
@@ -24,9 +25,10 @@ class EPGXmlParser {
     private val dateFormat = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault())
     private val now = getDateTimestamp()
 
-    // Keep the past week for catch-up (回看) and a few days ahead.
-    private val windowStart = now - 7 * 24 * 3600
-    private val windowEnd = now + 3 * 24 * 3600
+    // Keep the past week for catch-up (回看) and a week of preview ahead.
+    // Same window constants as the merge/clip layer, so the two never drift.
+    private val windowStart = now - Subscriptions.EPG_PAST_DAYS * 24 * 3600
+    private val windowEnd = now + Subscriptions.EPG_FUTURE_DAYS * 24 * 3600
 
     private fun formatFTime(s: String?): Int {
         if (s.isNullOrEmpty()) return 0

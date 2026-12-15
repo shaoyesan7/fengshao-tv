@@ -29,7 +29,7 @@ object Subscriptions {
     const val MAX_CHANNELS = 8000
 
     const val EPG_PAST_DAYS = 7
-    const val EPG_FUTURE_DAYS = 3
+    const val EPG_FUTURE_DAYS = 7
 
     /**
      * Migration / normalisation of the subscription list: dedupe by uri,
@@ -109,7 +109,7 @@ object Subscriptions {
         return byKey.values.toList()
     }
 
-    /** Clip programmes to [now-7d, now+3d]; sorted + deduped. */
+    /** Clip programmes to [now-7d, now+7d]; sorted + deduped. */
     fun clipWindow(list: List<EPG>, nowSec: Long): List<EPG> {
         val start = nowSec - EPG_PAST_DAYS * 24 * 3600L
         val end = nowSec + EPG_FUTURE_DAYS * 24 * 3600L
