@@ -424,7 +424,7 @@ class MainViewModel : ViewModel() {
             }
             '#' -> {
                 val parsed = M3uParser.parse(string)
-                if (!parsed.epgUrl.isNullOrEmpty()) epgUrl = parsed.epgUrl
+                parsed.epgUrl?.takeIf { it.isNotEmpty() }?.let { epgUrl = it }
                 list = parsed.channels
                 Log.i(TAG, "导入频道 ${list.size} $list")
             }
