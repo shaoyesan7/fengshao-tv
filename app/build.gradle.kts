@@ -149,6 +149,7 @@ dependencies {
 // release packages. Same signing key/package/versionCode throughout.
 val copySlimApks = tasks.register<Copy>("copySlimApks") {
     dependsOn("assembleRelease")
+    mustRunAfter("assembleDebug")
     from(layout.buildDirectory.dir("outputs/apk/release"))
     include("*.apk")
     into(layout.buildDirectory.dir("outputs/apk/debug"))
@@ -156,6 +157,7 @@ val copySlimApks = tasks.register<Copy>("copySlimApks") {
 }
 tasks.configureEach {
     if (name == "assembleDebug") {
-        dependsOn("testDebugUnitTest", copySlimApks)
+        dependsOn("testDebugUnitTest")
+        finalizedBy(copySlimApks)
     }
 }
