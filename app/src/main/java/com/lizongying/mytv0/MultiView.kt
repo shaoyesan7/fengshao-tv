@@ -45,4 +45,19 @@ object MultiView {
 
         fun fullscreenChannel(): Int = channels[selected]
     }
+
+    enum class ResumeAction { REPLAY_CURRENT, PLAY_ONLY, PREPARE_AND_PLAY }
+
+    /**
+     * How the main player must recover when multi-view exits.
+     * playbackState uses ExoPlayer values: IDLE=1, BUFFERING=2, READY=3, ENDED=4.
+     * Live always replays fresh (live edge, clears stale paused buffer);
+     * catchup keeps its position unless the player went idle/ended.
+     */
+    fun resumeAction(playbackState: Int, hasModel: Boolean, isCatchup: Boolean): ResumeAction =
+        when {
+            !hasModel -> ResumeAction.PREPARE_AND_PLAY
+            isCatchup && (playbackState == 2 || playbackState == 3) -> ResumeAction.PLAY_ONLY
+            else -> ResumeAction.REPLAY_CURRENT
+        }
 }

@@ -441,10 +441,13 @@ class MainActivity : AppCompatActivity() {
     fun exitMultiView(channelIndex: Int = -1) {
         multiViewFragment.stop()
         hideFragment(multiViewFragment)
-        if (channelIndex >= 0) {
-            play(channelIndex)
-        } else {
-            playerFragment.resumePlayback()
+        // Post so cell players finish releasing decoders before main resumes.
+        window.decorView.post {
+            if (channelIndex >= 0) {
+                play(channelIndex)
+            } else {
+                playerFragment.resumePlayback()
+            }
         }
     }
 

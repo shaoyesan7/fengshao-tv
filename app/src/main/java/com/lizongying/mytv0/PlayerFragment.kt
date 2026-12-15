@@ -199,6 +199,11 @@ class PlayerFragment : Fragment() {
                     setMediaItem(mediaItem)
                 }
                 prepare()
+                // Must play explicitly: pausePlayback() (multi-view entry)
+                // flips playWhenReady to false, so prepare() alone leaves a
+                // frozen first frame with no sound on fullscreen exit.
+                volume = 1f
+                play()
                 break
             }
           } catch (e: Exception) {
@@ -239,9 +244,19 @@ class PlayerFragment : Fragment() {
     }
 
     fun resumePlayback() {
+        val p = player ?: return
+        val model = tvModel
         runCatching {
-            player?.prepare()
-            player?.play()
+            when (MultiView.resumeAction(p.playbackState, model != null, model?.isCatchup == true)) {
+                // Live: re-prepare the current channel to jump back to the
+                // live edge instead of resuming a stale paused buffer.
+                MultiView.ResumeAction.REPLAY_CURRENT -> play(model!!)
+                // Catchup mid-program: keep position, just play again.
+                MultiView.ResumeAction.PLAY_ONLY -> { p.volume = 1f; p.play() }
+                MultiView.ResumeAction.PREPARE_AND_PLAY -> {
+                    p.volume = 1f; p.prepare(); p.play()
+                }
+            }
         }
     }
 

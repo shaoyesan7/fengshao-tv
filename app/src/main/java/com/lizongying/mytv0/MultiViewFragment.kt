@@ -81,7 +81,13 @@ class MultiViewFragment : Fragment() {
     }
 
     private fun releasePlayers() {
-        players.forEach { runCatching { it?.release() } }
+        // Stop and clear before release so decoders/audio are handed back
+        // to the main player before it resumes.
+        players.forEach {
+            runCatching { it?.stop() }
+            runCatching { it?.clearMediaItems() }
+            runCatching { it?.release() }
+        }
         players.clear()
     }
 

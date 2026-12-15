@@ -61,4 +61,25 @@ class MultiViewTest {
         val s = MultiView.State(4, 9, 10)
         assertEquals(listOf(9, 0, 1, 2), s.channels)
     }
+
+    @Test
+    fun resumeAfterMultiView() {
+        // Live paused in multi-view (READY) must replay fresh to live edge,
+        // not prepare()-only (frozen frame, no sound regression).
+        assertEquals(MultiView.ResumeAction.REPLAY_CURRENT,
+            MultiView.resumeAction(3, hasModel = true, isCatchup = false))
+        assertEquals(MultiView.ResumeAction.REPLAY_CURRENT,
+            MultiView.resumeAction(1, hasModel = true, isCatchup = false))
+        // Catchup keeps position while ready/buffering.
+        assertEquals(MultiView.ResumeAction.PLAY_ONLY,
+            MultiView.resumeAction(3, hasModel = true, isCatchup = true))
+        assertEquals(MultiView.ResumeAction.PLAY_ONLY,
+            MultiView.resumeAction(2, hasModel = true, isCatchup = true))
+        // Catchup idle/ended must replay.
+        assertEquals(MultiView.ResumeAction.REPLAY_CURRENT,
+            MultiView.resumeAction(4, hasModel = true, isCatchup = true))
+        // No model: plain prepare+play.
+        assertEquals(MultiView.ResumeAction.PREPARE_AND_PLAY,
+            MultiView.resumeAction(1, hasModel = false, isCatchup = false))
+    }
 }
