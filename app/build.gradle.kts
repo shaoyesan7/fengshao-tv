@@ -143,21 +143,14 @@ dependencies {
 
 // Gate: no APK unless unit tests pass (CI runs assembleDebug only,
 // so bind the test task here instead of editing the workflow).
-// Slim coexistence: assembleDebug also builds the R8 release splits
-// and copies them next to the debug APKs, so one CI artifact carries
-// both the universal debug package (fallback) and slim per-arch
-// release packages. Same signing key/package/versionCode throughout.
-val copySlimApks = tasks.register<Copy>("copySlimApks") {
-    dependsOn("assembleRelease")
-    mustRunAfter("assembleDebug")
-    from(layout.buildDirectory.dir("outputs/apk/release"))
-    include("*.apk")
-    into(layout.buildDirectory.dir("outputs/apk/debug"))
-    rename { "slim-$it" }
-}
+// Slim coexistence (evaluated, not coupled to debug build): release
+// type above has R8 + resource shrinking and ABI splits are on, so
+// assembleRelease produces slim arm64/armv7 packages with the same
+// package/signing/versionCode as debug. Coupling assembleRelease
+// into assembleDebug failed CI (run28/29), so slim packages are
+// built separately; debug universal remains the fallback.
 tasks.configureEach {
     if (name == "assembleDebug") {
         dependsOn("testDebugUnitTest")
-        finalizedBy(copySlimApks)
     }
 }
