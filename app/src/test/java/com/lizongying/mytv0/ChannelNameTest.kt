@@ -1,6 +1,7 @@
 package com.lizongying.mytv0
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChannelNameTest {
@@ -129,5 +130,85 @@ class ChannelNameTest {
         val merged2 = Subscriptions.mergeChannels(listOf(subA, subB))
         assertEquals(1, merged2.size)
         assertEquals(listOf(qsHd, qsSd), merged2[0].uris)
+    }
+
+    @Test
+    fun liaoningElevenChannelsSurviveMergeWithGroups() {
+        // 1042 真机回归：只订 8510，辽宁卫视没了、分组乱了。
+        // 8510 形态：卫视在卫视组、卫视4K 独立条目、其余在辽宁
+        // 地方组、异名条目在 ☘️辽宁频道组。合并后 11 台+4K 全在，
+        // 分组与顺序保原样，异名只合线路不搬组。
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="辽宁卫视" group-title="卫视",辽宁卫视
+            http://a/lnws
+            #EXTINF:-1 tvg-id="辽宁卫视4K" group-title="卫视",辽宁卫视4K
+            http://a/lnws4k
+            #EXTINF:-1 tvg-id="辽宁都市" group-title="辽宁地方",辽宁都市
+            http://a/dushi
+            #EXTINF:-1 tvg-id="辽宁影视剧" group-title="辽宁地方",辽宁影视剧
+            http://a/ysj
+            #EXTINF:-1 tvg-id="辽宁体育休闲" group-title="☘️辽宁频道",辽宁体育
+            http://b/tiyu-sd
+            #EXTINF:-1 tvg-id="辽宁体育" group-title="辽宁地方",辽宁体育
+            http://a/tiyu-hd
+            #EXTINF:-1 tvg-id="辽宁生活" group-title="辽宁地方",辽宁生活
+            http://a/shenghuo
+            #EXTINF:-1 tvg-id="辽宁公共" group-title="辽宁地方",辽宁公共
+            http://a/gonggong
+            #EXTINF:-1 tvg-id="辽宁北方" group-title="辽宁地方",辽宁北方
+            http://a/beifang
+            #EXTINF:-1 tvg-id="辽宁经济" group-title="辽宁地方",辽宁经济
+            http://a/jingji
+            #EXTINF:-1 tvg-id="辽宁青少" group-title="☘️辽宁频道",辽宁青少
+            http://b/qingshao-sd
+            #EXTINF:-1 tvg-id="辽宁教育青少" group-title="辽宁地方",辽宁教育青少
+            http://a/qingshao-hd
+            #EXTINF:-1 tvg-id="辽宁宜佳" group-title="☘️辽宁频道",辽宁宜佳
+            http://b/yijia-sd
+            #EXTINF:-1 tvg-id="辽宁宜佳购物" group-title="辽宁地方",辽宁宜佳购物
+            http://a/yijia-hd
+            #EXTINF:-1 tvg-id="辽宁移动" group-title="辽宁地方",辽宁移动
+            http://a/yidong
+        """.trimIndent()
+        val parsed = M3uParser.parse(m3u).channels
+        val names = parsed.map { it.name }
+        val eleven = listOf("辽宁卫视", "辽宁都市", "辽宁影视剧", "辽宁体育",
+            "辽宁生活", "辽宁公共", "辽宁北方", "辽宁经济",
+            "辽宁教育青少", "辽宁宜佳购物", "辽宁移动")
+        for (n in eleven) assertTrue("missing $n in $names", n in names)
+        assertTrue("辽宁卫视4K" in names)
+        assertEquals(12, parsed.size)
+        // 分组保原样：卫视回卫视组，其余辽宁地方组。
+        assertEquals("卫视", parsed.first { it.name == "辽宁卫视" }.group)
+        assertEquals("卫视", parsed.first { it.name == "辽宁卫视4K" }.group)
+        for (n in eleven.drop(1)) {
+            assertEquals("$n group", "辽宁地方",
+                parsed.first { it.name == n }.group)
+        }
+        // 顺序保首现（异名合并条目位置不变）。
+        assertEquals(listOf("辽宁卫视", "辽宁卫视4K", "辽宁都市", "辽宁影视剧",
+            "辽宁体育", "辽宁生活", "辽宁公共", "辽宁北方", "辽宁经济",
+            "辽宁教育青少", "辽宁宜佳购物", "辽宁移动"), names)
+        // 多订阅合并层同断言。
+        val merged = Subscriptions.mergeChannels(listOf(parsed))
+        assertEquals(names, merged.map { it.name })
+        assertEquals(parsed.map { it.group }, merged.map { it.group })
+    }
+
+    @Test
+    fun tvgIdCollisionDoesNotSwallowChannel() {
+        // 不同台撞同一 tvg-id：后到的台不能被吞。
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="辽宁卫视" group-title="卫视",辽宁卫视
+            http://a/lnws
+            #EXTINF:-1 tvg-id="辽宁卫视" group-title="辽宁地方",辽宁都市
+            http://a/dushi
+        """.trimIndent()
+        val parsed = M3uParser.parse(m3u).channels
+        assertEquals(listOf("辽宁卫视", "辽宁都市"), parsed.map { it.name })
+        val merged = Subscriptions.mergeChannels(listOf(parsed))
+        assertEquals(listOf("辽宁卫视", "辽宁都市"), merged.map { it.name })
     }
 }

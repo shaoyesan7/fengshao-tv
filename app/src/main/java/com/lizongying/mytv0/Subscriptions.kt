@@ -84,18 +84,30 @@ object Subscriptions {
         val merged = mutableListOf<TV>()
         val byNameKey = mutableMapOf<String, Int>()
         val byIdKey = mutableMapOf<String, Int>()
+        val repNameKeys = mutableListOf<String>()
+        val repIdKeys = mutableListOf<String>()
+        val repRawNames = mutableListOf<String>()
         for (list in lists) {
             for (tv in list) {
                 val rawName = tv.name.ifEmpty { tv.title }.trim()
                 if (rawName.isEmpty() || tv.uris.isEmpty()) continue
                 val nameKey = ChannelName.key(rawName)
                 val idKey = ChannelName.key(tv.tvgId)
-                val idx = byNameKey[nameKey]
-                    ?: if (idKey.isNotEmpty()) byIdKey[idKey] else null
+                var idx = byNameKey[nameKey]
+                if (idx == null && idKey.isNotEmpty()) {
+                    val cand = byIdKey[idKey]
+                    if (cand != null && ChannelName.idMatchesChannel(
+                            nameKey, idKey, repNameKeys[cand], repIdKeys[cand])) {
+                        idx = cand
+                    }
+                }
                 if (idx == null) {
                     if (merged.size >= MAX_CHANNELS) continue
                     byNameKey[nameKey] = merged.size
-                    if (idKey.isNotEmpty()) byIdKey[idKey] = merged.size
+                    if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, merged.size)
+                    repNameKeys.add(nameKey)
+                    repIdKeys.add(idKey)
+                    repRawNames.add(rawName)
                     merged.add(
                         tv.copy(
                             name = ChannelName.displayName(rawName),
@@ -110,6 +122,10 @@ object Subscriptions {
                     val uris = LineOrder.sorted(cur.uris + tv.uris)
                         .take(MAX_LINES_PER_CHANNEL)
                     merged[idx] = cur.copy(
+                        // 分组保原样：规范名条目的原分组优先，顺序保首现。
+                        group = if (tv.group.isNotEmpty() &&
+                            rawName == ChannelName.displayName(rawName) &&
+                            repRawNames[idx] != rawName) tv.group else cur.group,
                         uris = uris,
                         logo = cur.logo.ifEmpty { tv.logo },
                         tvgId = cur.tvgId.ifEmpty { tv.tvgId },

@@ -20,7 +20,9 @@ private val ALIASES = mapOf(
 "辽宁体育休闲" to "辽宁体育",
 )
 
-private val SUFFIXES = listOf("高清", "超清", "频道", "hd", "4k", "uhd")
+// 注意：4K/UHD 不是画质后缀而是独立频道（辽宁卫视4K ≠ 辽宁卫视），
+// 剥掉会把普通台吞进 4K 条目（1042 真机：辽宁卫视没了）。
+private val SUFFIXES = listOf("高清", "超清", "频道", "hd")
 
 /** 去空格/标点、去画质与「频道」后缀、小写。 */
 fun normalize(raw: String): String {
@@ -49,6 +51,23 @@ return ALIASES[n]?: n
 fun displayName(raw: String): String {
 val n = normalize(raw)
 return ALIASES[n]?: raw.trim()
+}
+
+/**
+ * tvg-id 相同是否足以判定同台：仅当名字与对方名字/tvg-id 互认时。
+ * 8510 合并表里不同台可能撞同一 tvg-id（或 id 写成别台名），
+ * 只认 id 会把后到的台吞进先到的条目、频道凭空消失。
+ * 名字归一化相同的情况调用方已先按 nameKey 合并，这里只兜
+ * 「异名但 id 指向对方名字」的真同台。
+ */
+fun idMatchesChannel(
+    nameKey: String, idKey: String,
+    otherNameKey: String, otherIdKey: String,
+): Boolean {
+    if (idKey.isEmpty() || idKey != otherIdKey) return false
+    // 宁可留重复条目也不吞台：名字必须与对方 id 互认才合。
+    return (nameKey == otherIdKey && otherNameKey == idKey) ||
+        nameKey == otherNameKey
 }
 }
 

@@ -43,15 +43,26 @@ object M3uParser {
         val groups = mutableListOf<MutableList<TV>>()
         val byNameKey = mutableMapOf<String, Int>()
         val byIdKey = mutableMapOf<String, Int>()
+        // 每组代表条目的 name/id 键，tvg-id 撞号时防吞台。
+        val repNameKeys = mutableListOf<String>()
+        val repIdKeys = mutableListOf<String>()
         fun addChannel(ch: TV) {
             if (ch.name.isEmpty() && ch.title.isEmpty()) return
             val nameKey = ChannelName.key(ch.name.ifEmpty { ch.title })
             val idKey = ChannelName.key(ch.tvgId)
-            val idx = byNameKey[nameKey]
-                ?: if (idKey.isNotEmpty()) byIdKey[idKey] else null
+            var idx = byNameKey[nameKey]
+            if (idx == null && idKey.isNotEmpty()) {
+                val cand = byIdKey[idKey]
+                if (cand != null && ChannelName.idMatchesChannel(
+                        nameKey, idKey, repNameKeys[cand], repIdKeys[cand])) {
+                    idx = cand
+                }
+            }
             if (idx == null) {
                 byNameKey[nameKey] = groups.size
-                if (idKey.isNotEmpty()) byIdKey[idKey] = groups.size
+                if (idKey.isNotEmpty()) byIdKey.putIfAbsent(idKey, groups.size)
+                repNameKeys.add(nameKey)
+                repIdKeys.add(idKey)
                 groups.add(mutableListOf(ch))
             } else {
                 byNameKey.putIfAbsent(nameKey, idx)
@@ -119,7 +130,14 @@ object M3uParser {
                     tvs.firstOrNull { it.logo.isNotEmpty() }?.logo ?: "",
                     "", uris, 0,
                     tvs.firstOrNull { it.headers != null }?.headers,
-                    tvs.firstOrNull { it.group.isNotEmpty() }?.group ?: "",
+                    // 分组保原样：用规范名那条的原分组（异名条目先到
+                    // 不能把频道搬去别的组），顺序保首现。
+                    tvs.firstOrNull {
+                        it.group.isNotEmpty() &&
+                            ChannelName.displayName(it.name.ifEmpty { it.title }) == display &&
+                            it.name.ifEmpty { it.title }.trim() == display
+                    }?.group
+                        ?: tvs.firstOrNull { it.group.isNotEmpty() }?.group ?: "",
                     SourceType.UNKNOWN,
                     tvs.firstOrNull { it.number >= 0 }?.number ?: -1,
                     emptyList(),
