@@ -108,7 +108,13 @@ class ProgramAdapter(
         RecyclerView.ViewHolder(binding.root) {
 
         fun bindTitle(epg: EPG, hasCatchup: Boolean = false) {
-            val mark = if (hasCatchup && epg.beginTime <= Utils.getDateTimestamp()) " ↺" else ""
+            val now = Utils.getDateTimestamp()
+            val state = ProgramGuide.state(epg, now)
+            val mark = when {
+                state == ProgramGuide.State.NOW -> "  ▶ 正在直播"
+                state == ProgramGuide.State.PAST && hasCatchup -> "  ↺ 回放"
+                else -> ""
+            }
             binding.title.text = "${Utils.getDateFormat("HH:mm", epg.beginTime)}-${
                 Utils.getDateFormat(
                     "HH:mm",
@@ -116,6 +122,15 @@ class ProgramAdapter(
                 )
             }"
             binding.description.text = epg.title + mark
+            val color = when (state) {
+                ProgramGuide.State.NOW -> R.color.white
+                ProgramGuide.State.PAST -> R.color.title_blur
+                ProgramGuide.State.FUTURE -> R.color.description_blur
+            }
+            val c = ContextCompat.getColor(context, color)
+            binding.title.setTextColor(c)
+            binding.description.setTextColor(c)
+            binding.description.alpha = if (state == ProgramGuide.State.FUTURE) 0.6f else 1f
         }
 
         fun focus(hasFocus: Boolean, isCurrent: Boolean) {

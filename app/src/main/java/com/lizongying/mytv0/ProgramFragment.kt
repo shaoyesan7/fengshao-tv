@@ -52,6 +52,10 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
                 resetHideTimer()
             }
         })
+        binding.dates.setOnTouchListener { _, _ ->
+            resetHideTimer()
+            false
+        }
 
         onVisible()
     }
@@ -75,18 +79,38 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
         val context = requireActivity()
 
         viewModel.groupModel.getCurrent()?.let {
-            val index = it.epgValue.indexOfFirst { it.endTime > Utils.getDateTimestamp() }
+            val now = Utils.getDateTimestamp()
+            val programs = ProgramGuide.dedupe(it.epgValue)
+            val index = ProgramGuide.currentIndex(programs, now)
             programAdapter = ProgramAdapter(
                 context,
                 binding.list,
-                it.epgValue,
+                programs,
                 index,
                 it.hasCatchup,
             )
             binding.list.adapter = programAdapter
             binding.list.layoutManager = LinearLayoutManager(context)
-
             programAdapter.setItemListener(this)
+
+            // 右侧日期列：点/聚焦日期跳到该日首条节目
+            val buckets = ProgramGuide.days(programs)
+            val todayIdx = ProgramGuide.todayBucketIndex(buckets, now)
+            lateinit var dateAdapter: ProgramDateAdapter
+            dateAdapter = ProgramDateAdapter(context, buckets, todayIdx) { bucket, pos ->
+                resetHideTimer()
+                dateAdapter.select(pos)
+                (binding.list.layoutManager as? LinearLayoutManager)
+                    ?.scrollToPositionWithOffset(bucket.firstIndex, 0)
+            }
+            binding.dates.adapter = dateAdapter
+            binding.dates.layoutManager = LinearLayoutManager(context)
+            if (todayIdx > -1) {
+                binding.dates.post {
+                    (binding.dates.layoutManager as? LinearLayoutManager)
+                        ?.scrollToPositionWithOffset(todayIdx, 0)
+                }
+            }
 
             if (index > -1) {
                 programAdapter.scrollToPositionAndSelect(index)

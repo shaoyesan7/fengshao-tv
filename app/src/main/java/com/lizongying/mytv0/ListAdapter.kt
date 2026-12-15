@@ -183,7 +183,7 @@ class ListAdapter(
                 false
             }
 
-            viewHolder.bindTitle(tvModel.tv.title)
+            viewHolder.bindTitle(tvModel.tv.title, ProgramGuide.currentProgram(tvModel.epgValue, Utils.getDateTimestamp())?.title ?: "")
 
             viewHolder.bindImage(tvModel)
         }
@@ -198,8 +198,9 @@ class ListAdapter(
         val imageHelper = application.imageHelper
 
 
-        fun bindTitle(text: String) {
+        fun bindTitle(text: String, currentProgram: String = "") {
             binding.title.text = text
+            binding.subtitle.text = currentProgram
         }
 
         fun bindImage(tvModel: TVModel) {
@@ -234,9 +235,11 @@ class ListAdapter(
         fun focus(hasFocus: Boolean) {
             if (hasFocus) {
                 binding.title.setTextColor(ContextCompat.getColor(context, R.color.white))
+                binding.subtitle.setTextColor(ContextCompat.getColor(context, R.color.white))
                 binding.root.setBackgroundResource(R.color.focus)
             } else {
                 binding.title.setTextColor(ContextCompat.getColor(context, R.color.title_blur))
+                binding.subtitle.setTextColor(ContextCompat.getColor(context, R.color.description_blur))
                 binding.root.setBackgroundResource(R.color.blur)
             }
         }

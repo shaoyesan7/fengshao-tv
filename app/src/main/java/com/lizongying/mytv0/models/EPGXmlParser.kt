@@ -2,6 +2,7 @@ package com.lizongying.mytv0.models
 
 import android.util.Xml
 import com.lizongying.mytv0.EpgMatcher
+import com.lizongying.mytv0.ProgramGuide
 import com.lizongying.mytv0.Utils.getDateTimestamp
 import com.lizongying.mytv0.data.EPG
 import org.xmlpull.v1.XmlPullParser
@@ -94,7 +95,7 @@ class EPGXmlParser {
         // let same-named channels overwrite each other.
         val channels = (displayNames.keys + epg.keys).distinct()
             .map { id -> EpgMatcher.Channel(id, displayNames[id] ?: emptyList()) }
-        val programmes = epg.mapValues { (_, list) -> list.sortedBy { it.beginTime } }
+        val programmes = epg.mapValues { (_, list) -> ProgramGuide.dedupe(list) }
         return EpgData(channels, programmes)
     }
 
