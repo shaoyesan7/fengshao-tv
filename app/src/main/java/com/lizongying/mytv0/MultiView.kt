@@ -2,6 +2,9 @@ package com.lizongying.mytv0
 
 /** Pure multi-view state: layout, sound-follow selection, per-cell channel switching. */
 object MultiView {
+    /** Empty cell marker: no channel picked yet. */
+    const val EMPTY = -1
+
     data class Rect(val left: Float, val top: Float, val width: Float, val height: Float)
 
     fun layout(count: Int): List<Rect> = when (count) {
@@ -17,9 +20,13 @@ object MultiView {
             private set
         var selected: Int = 0
             private set
+        // Only cell 0 starts on the current channel; other cells stay empty
+        // (-1) until the user picks a channel for them. No auto-fill.
         val channels: MutableList<Int> = MutableList(4) { i ->
-            if (channelCount <= 0) 0 else Math.floorMod(startChannel + i, channelCount)
+            if (i == 0 && channelCount > 0) Math.floorMod(startChannel, channelCount) else EMPTY
         }
+
+        fun isEmpty(cell: Int): Boolean = channels.getOrElse(cell) { EMPTY } == EMPTY
 
         fun select(cell: Int): Boolean {
             if (cell !in 0 until count) return false
@@ -28,17 +35,19 @@ object MultiView {
         }
 
         /** Volume per visible cell: only the selected cell has sound. */
-        fun volumes(): List<Float> = (0 until count).map { if (it == selected) 1f else 0f }
+        fun volumes(): List<Float> = (0 until count).map { if (it == selected && !isEmpty(it)) 1f else 0f }
 
         fun toggleCount(): Int {
             count = if (count == 2) 4 else 2
+            // Newly shown cells start empty, waiting for the user to pick.
+            if (count == 4) { channels[2] = EMPTY; channels[3] = EMPTY }
             if (selected >= count) selected = count - 1
             return count
         }
 
         /** Change channel of the selected cell by delta, wrapping around. Returns new index. */
         fun changeChannel(delta: Int, channelCount: Int): Int {
-            if (channelCount <= 0) return channels[selected]
+            if (channelCount <= 0 || isEmpty(selected)) return channels[selected]
             channels[selected] = Math.floorMod(channels[selected] + delta, channelCount)
             return channels[selected]
         }
@@ -61,7 +70,8 @@ object MultiView {
 
         /** Visible cells currently playing [index] (for marking in the picker list). */
         fun cellsPlaying(index: Int): List<Int> =
-            (0 until count).filter { channels[it] == index }
+            if (index == EMPTY) emptyList()
+            else (0 until count).filter { channels[it] == index }
     }
 
     /** Group name shown for channels whose source has no group. */
@@ -93,8 +103,12 @@ object MultiView {
      * Cell tap gestures: tap an unselected cell selects it, tap the selected
      * cell opens the channel picker, double-tap goes fullscreen.
      */
-    fun tapAction(wasSelected: Boolean, sameCellAsLastTap: Boolean, msSinceLastTap: Long): TapAction =
+    fun tapAction(
+        wasSelected: Boolean, sameCellAsLastTap: Boolean, msSinceLastTap: Long,
+        cellEmpty: Boolean = false,
+    ): TapAction =
         when {
+            cellEmpty -> TapAction.OPEN_PICKER
             sameCellAsLastTap && msSinceLastTap < 400 -> TapAction.FULLSCREEN
             wasSelected -> TapAction.OPEN_PICKER
             else -> TapAction.SELECT

@@ -272,12 +272,19 @@ class MultiViewFragment : Fragment() {
 
     private fun channelTitle(cell: Int): String {
         val st = state ?: return ""
+        if (st.isEmpty(cell)) return "未选频道"
         return viewModel.listModel.getOrNull(st.channels[cell])?.tv?.title ?: ""
     }
 
     private fun playCell(cell: Int) {
         val st = state ?: return
         val player = players.getOrNull(cell) ?: return
+        if (st.isEmpty(cell)) {
+            runCatching { player.stop() }
+            runCatching { player.clearMediaItems() }
+            titleViews.getOrNull(cell)?.text = "点选频道"
+            return
+        }
         val source = viewModel.listModel.getOrNull(st.channels[cell]) ?: return
         titleViews.getOrNull(cell)?.text = source.tv.title
         // Clone the model so multi-view playback never disturbs the main
@@ -325,6 +332,7 @@ class MultiViewFragment : Fragment() {
             wasSelected = st.selected == cell,
             sameCellAsLastTap = cell == lastTapCell,
             msSinceLastTap = now - lastTapTime,
+            cellEmpty = st.isEmpty(cell),
         )
         lastTapCell = cell
         lastTapTime = now
@@ -335,6 +343,7 @@ class MultiViewFragment : Fragment() {
                 fullscreen()
             }
             MultiView.TapAction.OPEN_PICKER -> {
+                select(cell)
                 // Wait out the double-tap window before opening the picker.
                 cancelPendingPicker()
                 val r = Runnable { openPicker() }
@@ -370,6 +379,7 @@ class MultiViewFragment : Fragment() {
             ?.scrollToPositionWithOffset(pickerGroupIndex, 0)
         val current = st.channels[st.selected]
         val pos = currentGroupIndices().indexOf(current)
+        if (pos < 0) focusFirstChannel()
         if (pos >= 0) {
             (pickerList?.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(pos, 0)
@@ -529,6 +539,7 @@ class MultiViewFragment : Fragment() {
     /** Up/down from remote: change the selected cell's channel. */
     fun changeChannel(delta: Int) {
         val st = state ?: return
+        if (st.isEmpty(st.selected)) { openPicker(); return }
         st.changeChannel(delta, viewModel.listModel.size)
         playCell(st.selected)
     }
@@ -543,6 +554,7 @@ class MultiViewFragment : Fragment() {
 
     fun fullscreen() {
         val st = state ?: return
+        if (st.isEmpty(st.selected)) { openPicker(); return }
         (activity as? MainActivity)?.exitMultiView(st.fullscreenChannel())
     }
 

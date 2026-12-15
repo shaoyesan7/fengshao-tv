@@ -27,7 +27,8 @@ class MultiViewTest {
         val s = MultiView.State(4, 10, 100)
         assertEquals(listOf(1f, 0f, 0f, 0f), s.volumes())
         assertTrue(s.select(2))
-        assertEquals(listOf(0f, 0f, 1f, 0f), s.volumes())
+        // Empty cell has no sound even when selected.
+        assertEquals(listOf(0f, 0f, 0f, 0f), s.volumes())
         assertFalse(s.select(4))
         assertEquals(2, s.selected)
     }
@@ -38,8 +39,29 @@ class MultiViewTest {
         s.select(3)
         assertEquals(2, s.toggleCount())
         assertEquals(1, s.selected)
-        assertEquals(listOf(0f, 1f), s.volumes())
+        assertEquals(listOf(0f, 0f), s.volumes()) // cell1 still empty
         assertEquals(4, s.toggleCount())
+    }
+
+    @Test
+    fun emptyCellsWaitForPick() {
+        val s = MultiView.State(2, 5, 100)
+        assertEquals(5, s.channels[0])
+        assertTrue(s.isEmpty(1))
+        // Expanding to 4: new cells empty, not auto-filled.
+        assertEquals(4, s.toggleCount())
+        assertTrue(s.isEmpty(2)); assertTrue(s.isEmpty(3))
+        // Tap on empty cell opens picker even if unselected / double-tapped.
+        assertEquals(MultiView.TapAction.OPEN_PICKER,
+            MultiView.tapAction(false, false, 10_000, cellEmpty = true))
+        assertEquals(MultiView.TapAction.OPEN_PICKER,
+            MultiView.tapAction(true, true, 100, cellEmpty = true))
+        // Pick into empty cell, shrink and re-expand: new cells reset empty.
+        s.select(2); s.openPicker(); assertTrue(s.pickChannel(7, 100))
+        assertEquals(7, s.channels[2])
+        s.toggleCount(); s.toggleCount()
+        assertTrue(s.isEmpty(2)); assertTrue(s.isEmpty(3))
+        assertEquals(emptyList<Int>(), s.cellsPlaying(MultiView.EMPTY))
     }
 
     @Test
@@ -52,13 +74,16 @@ class MultiViewTest {
     @Test
     fun perCellChannelWrap() {
         val s = MultiView.State(2, 0, 10)
-        // Cells start at consecutive channels.
-        assertEquals(listOf(0, 1), s.channels.take(2))
+        // Only cell0 auto-plays the current channel; cell1 waits empty.
+        assertEquals(listOf(0, MultiView.EMPTY), s.channels.take(2))
         assertEquals(9, s.changeChannel(-1, 10))
         assertEquals(0, s.changeChannel(1, 10))
-        // Other cell untouched.
-        assertEquals(1, s.channels[1])
+        // Empty cell: up/down does not auto-fill.
         s.select(1)
+        assertEquals(MultiView.EMPTY, s.changeChannel(1, 10))
+        assertEquals(MultiView.EMPTY, s.fullscreenChannel())
+        // Picking fills it; then wrap works.
+        s.openPicker(); assertTrue(s.pickChannel(1, 10))
         assertEquals(2, s.changeChannel(1, 10))
         assertEquals(2, s.fullscreenChannel())
     }
@@ -66,7 +91,7 @@ class MultiViewTest {
     @Test
     fun startChannelWraps() {
         val s = MultiView.State(4, 9, 10)
-        assertEquals(listOf(9, 0, 1, 2), s.channels)
+        assertEquals(listOf(9, MultiView.EMPTY, MultiView.EMPTY, MultiView.EMPTY), s.channels)
     }
 
     @Test
