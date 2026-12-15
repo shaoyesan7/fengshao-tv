@@ -41,6 +41,8 @@ object M3uParser {
         val tvMap = mutableMapOf<String, List<TV>>()
 
         var tv = TV()
+        var pendingLicense = ""
+        var pendingDash = false
         for (line in lines) {
             val trimmedLine = line.trim()
             if (trimmedLine.isEmpty()) {
@@ -81,12 +83,22 @@ object M3uParser {
                         }
                     }
                 }
-            } else if (!trimmedLine.startsWith("#")) {
-                tv.uris = if (tv.uris.isEmpty()) {
-                    listOf(trimmedLine)
-                } else {
-                    tv.uris.toMutableList().apply { add(trimmedLine) }
+            } else if (trimmedLine.startsWith("#KODIPROP:")) {
+                val kv = trimmedLine.substringAfter("#KODIPROP:").split("=", limit = 2)
+                if (kv.size == 2) {
+                    when (kv[0].trim().lowercase()) {
+                        "inputstream.adaptive.manifest_type" ->
+                            if (kv[1].trim().equals("mpd", true)) pendingDash = true
+                        "inputstream.adaptive.license_key" ->
+                            pendingLicense = kv[1].trim()
+                    }
                 }
+            } else if (!trimmedLine.startsWith("#")) {
+                tv.uris = tv.uris + trimmedLine
+                tv.licenses = tv.licenses + pendingLicense
+                tv.dashFlags = tv.dashFlags + pendingDash
+                pendingLicense = ""
+                pendingDash = false
             }
         }
         val key = tv.group + tv.name
@@ -96,7 +108,20 @@ object M3uParser {
         for ((_, tvs) in tvMap) {
             // 同组同名多条不同 URL 全保留为多线路（新线在前）；
             // 只去掉完全重复的 URL，保序。
-            val uris = tvs.map { t -> t.uris }.flatten().distinct()
+            // 线路与密钥/DASH 标记对齐去重（同 URL 保第一条的密钥）
+            val seenUri = mutableSetOf<String>()
+            val uris = mutableListOf<String>()
+            val licenses = mutableListOf<String>()
+            val dashFlags = mutableListOf<Boolean>()
+            for (t in tvs) {
+                t.uris.forEachIndexed { i, u ->
+                    if (seenUri.add(u)) {
+                        uris.add(u)
+                        licenses.add(t.licenses.getOrElse(i) { "" })
+                        dashFlags.add(t.dashFlags.getOrElse(i) { false })
+                    }
+                }
+            }
             val t0 = tvs[0]
             val withCatchup = tvs.firstOrNull { it.catchupSource.isNotEmpty() }
             l.add(
@@ -107,6 +132,7 @@ object M3uParser {
                     withCatchup?.catchup ?: t0.catchup,
                     withCatchup?.catchupSource ?: "",
                     tvs.firstOrNull { it.tvgId.isNotEmpty() }?.tvgId ?: "",
+                    licenses, dashFlags,
                 )
             )
         }

@@ -19,6 +19,10 @@ data class TV(
     var catchup: String = "",
     var catchupSource: String = "",
     var tvgId: String = "",
+    // 与 uris 一一对齐：每条线路的 ClearKey license_key（kid:key），无则 ""
+    var licenses: List<String> = emptyList(),
+    // 与 uris 一一对齐：KODIPROP manifest_type=mpd 强制 DASH
+    var dashFlags: List<Boolean> = emptyList(),
 ) : Serializable {
 
     override fun toString(): String {
