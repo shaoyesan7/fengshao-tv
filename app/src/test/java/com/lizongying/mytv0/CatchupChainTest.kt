@@ -164,7 +164,7 @@ class CatchupChainTest {
         )
         // yyyyQQ 是合法 pattern（季度）能拼出；换真正不认识的形态：
         val r2 = Catchup.build(
-            "http://example.com/PLTV/a.m3u8", "default",
+            "http://example.com/live/a.m3u8", "default",
             "http://example.com/a?st=${'$'}{timestamp:}", begin, end, tz
         )
         assertNotNull(r.url ?: r.error)
@@ -216,13 +216,56 @@ class CatchupChainTest {
             "http://example.com/a?st={utc}&duration={duration:0}", begin, end, tz
         )
         assertEquals("http://example.com/a?st=$begin&duration=${end - begin}", div0.url)
-        // 截断模板：报错必须带片段，不许无声失败
+        // 截断模板 + PLTV 直播：走 playseek 兜底能播；无 PLTV 时
+        // 报错必须带片段，不许无声失败
         val truncated = Catchup.build(
             live, "default",
             "http://example.com/a?playseek={(b)yyyyMMddHHmmss", begin, end, tz
         )
-        assertNull(truncated.url)
-        assertTrue(truncated.error.contains("(b)"))
+        assertEquals("$live&playseek=20261215092100-20261215101200", truncated.url)
+        val truncatedNoPltv = Catchup.build(
+            "http://example.com/live/a.m3u8", "default",
+            "http://example.com/a?playseek={(b)yyyyMMddHHmmss", begin, end, tz
+        )
+        assertNull(truncatedNoPltv.url)
+        assertTrue(truncatedNoPltv.error.contains("(b)"))
+    }
+
+    // iptv-list 合并源：全址模板形态未知/认不出时，PLTV 直播地址
+    // 直接 playseek 兜底，能播优先于认模板，不许报「不认识」。
+    @Test
+    fun unrecognizedTemplateFallsBackToPltv() {
+        val live =
+            "http://10.255.128.136/PLTV/88888888/224/3221225633/a_0.smil/index.m3u8?fmt=ts2hls"
+        val weird = Catchup.build(
+            live, "default",
+            "http://10.255.128.136/PLTV/88888888/224/3221225633/a_0.smil/index.m3u8?fmt=ts2hls&playseek={timestamp:}",
+            begin, end, tz
+        )
+        assertEquals("$live&playseek=20261215092100-20261215101200", weird.url)
+        // 占位已被预填成具体日期 / $日期方言：换成本节目时间
+        val prefilled = Catchup.build(
+            live, "default",
+            "http://10.255.128.136/PLTV/88888888/224/3221225633/a_0.smil/index.m3u8?fmt=ts2hls&playseek=20200101000000-20200101010000",
+            begin, end, tz
+        )
+        assertEquals("$live&playseek=20261215092100-20261215101200", prefilled.url)
+        val dollarDate = Catchup.build(
+            live, "default",
+            "http://10.255.128.136/PLTV/88888888/224/3221225633/a_0.smil/index.m3u8?fmt=ts2hls&playseek=${'$'}20200101000000-${'$'}20200101010000",
+            begin, end, tz
+        )
+        assertEquals("$live&playseek=20261215092100-20261215101200", dollarDate.url)
+        // 无引号 catchup-source 属性（空格/逗号为界）也要抓到
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-name="CCTV1" catchup=default catchup-source=http://10.255.128.136/PLTV/88888888/224/1/a_0.smil/index.m3u8?fmt=ts2hls&playseek={(b)yyyyMMddHHmmss}-{(e)yyyyMMddHHmmss} group-title="央视",CCTV-1综合
+            http://10.255.128.136/PLTV/88888888/224/1/a_0.smil/index.m3u8?fmt=ts2hls
+        """.trimIndent()
+        assertEquals(
+            "http://10.255.128.136/PLTV/88888888/224/1/a_0.smil/index.m3u8?fmt=ts2hls&playseek=20261215092100-20261215101200",
+            buildFirst(m3u).url
+        )
     }
 
     // 多源合并：带模板那条不能被无模板条冲掉

@@ -55,6 +55,9 @@ object Catchup {
         val filled = try {
             fill(effective, beginSec, endSec, timeZone)
         } catch (e: Exception) {
+            // 能播优先于认模板：模板拼不出时 PLTV/TVOD 直播地址直接
+            // 走 playseek 追加兜底（iptv-list 合并源模板形态未知）。
+            pltvFallback(liveUrl, effective, beginSec, endSec, timeZone)?.let { return Result(it) }
             return Result(
                 null,
                 "回看模板格式不认识（${templateKind(effective)}：" +
@@ -63,6 +66,7 @@ object Catchup {
         }
         val residual = residualPlaceholder(filled)
         if (residual != null) {
+            pltvFallback(liveUrl, effective, beginSec, endSec, timeZone)?.let { return Result(it) }
             return Result(null, "回看模板格式不认识（${templateKind(effective)}：$residual）")
         }
         val url = when (mode.lowercase(Locale.ROOT)) {
@@ -75,9 +79,38 @@ object Catchup {
         }
         val scheme = url.substringBefore("://", "").lowercase(Locale.ROOT)
         if (scheme !in listOf("http", "https", "rtsp", "rtmp")) {
+            pltvFallback(liveUrl, effective, beginSec, endSec, timeZone)?.let { return Result(it) }
             return Result(null, "回看地址协议不支持（${scheme.ifEmpty { "无" }}）")
         }
         return Result(url)
+    }
+
+    /**
+     * 模板认不出时的兜底：直播地址（或全址模板主体）含 PLTV/TVOD 就
+     * 直接 playseek 追加/替换。云影空蒙在电信源上能播的就是这个格式。
+     */
+    private fun pltvFallback(
+        liveUrl: String,
+        template: String,
+        beginSec: Long,
+        endSec: Long,
+        tz: TimeZone,
+    ): String? {
+        val seek = format(beginSec, "yyyyMMddHHmmss", tz) +
+            "-" + format(endSec, "yyyyMMddHHmmss", tz)
+        val candidates = listOf(liveUrl, template.substringBefore('?'))
+        for (base in candidates) {
+            if (!looksLikePltv(base)) continue
+            val ps = base.lowercase(Locale.ROOT).indexOf("playseek=")
+            return if (ps >= 0) {
+                val valueStart = ps + "playseek=".length
+                val valueEnd = base.indexOf('&', valueStart).let { if (it < 0) base.length else it }
+                base.substring(0, valueStart) + seek + base.substring(valueEnd)
+            } else {
+                appendTo(base, "?playseek=$seek")
+            }
+        }
+        return null
     }
 
     private fun templateKind(template: String): String = when {
@@ -253,16 +286,24 @@ object Catchup {
         return sb.toString()
     }
 
-    /** playseek=0 占位型全址模板。 */
+    /**
+     * playseek 值已被预填/转义的形态：playseek=0、playseek=20261215092100-…、
+     * playseek=$20261215092100-…，统一换成本节目时间。
+     */
     private fun fillPlayseekZero(s: String, beginSec: Long, endSec: Long, tz: TimeZone): String {
         val lower = s.lowercase(Locale.ROOT)
-        val idx = lower.indexOf("playseek=0")
+        val idx = lower.indexOf("playseek=")
         if (idx < 0) return s
-        val after = idx + "playseek=0".length
-        if (after != s.length && s[after] != '&') return s
-        val value = "playseek=" + format(beginSec, "yyyyMMddHHmmss", tz) +
+        val valueStart = idx + "playseek=".length
+        val valueEnd = s.indexOf('&', valueStart).let { if (it < 0) s.length else it }
+        val value = s.substring(valueStart, valueEnd)
+        val prefilled = value == "0" ||
+            (value.isNotEmpty() && value.all { it.isDigit() || it == '-' || it == '$' } &&
+                value.any { it.isDigit() })
+        if (!prefilled) return s
+        val seek = format(beginSec, "yyyyMMddHHmmss", tz) +
             "-" + format(endSec, "yyyyMMddHHmmss", tz)
-        return s.substring(0, idx) + value + s.substring(after)
+        return s.substring(0, valueStart) + seek + s.substring(valueEnd)
     }
 
     private fun strftimeToPattern(fmt: String): String {

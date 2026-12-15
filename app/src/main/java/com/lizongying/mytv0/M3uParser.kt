@@ -18,11 +18,13 @@ object M3uParser {
         val numRegex = Regex("""tvg-chno="([^"]+)"""")
         val epgRegex = Regex("""x-tvg-url="([^"]+)"""")
         val groupRegex = Regex("""group-title="([^"]+)"""")
-        // 属性值兼容双引号/单引号、等号两侧空格；catchup 的正则
-        // 要求引号紧跟等号，不会误抓 catchup-source/catchup-days。
-        val catchupRegex = Regex("""catchup\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+        // 属性值兼容双引号/单引号/无引号、等号两侧空格；catchup 的
+        // 正则要求值紧跟等号，不会误抓 catchup-source/catchup-days。
+        // 无引号值以空格或逗号（标题分隔）为界，iptv-list 类合并源
+        // 可能输出这种形态。
+        val catchupRegex = Regex("""catchup\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s,]+))""")
         val catchupSourceRegex =
-            Regex("""catchup-source\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+            Regex("""catchup-source\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s,]+))""")
         fun attr(regex: Regex, line: String): String =
             regex.find(line)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
                 ?.trim() ?: ""
