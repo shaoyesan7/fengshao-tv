@@ -158,9 +158,12 @@ val copySlimApks = tasks.register<Copy>("copySlimApks") {
     rename { "slim-$it" }
 }
 
+// NOTE: coupling copySlimApks as assembleDebug finalizer failed CI
+// run32 after the compile fix (release/R8 stage, logs not readable
+// unauthenticated). Decoupled so debug delivery is never blocked by
+// the slim build; run copySlimApks separately once release is fixed.
 tasks.configureEach {
     if (name == "assembleDebug") {
         dependsOn("testDebugUnitTest")
-        finalizedBy(copySlimApks)
     }
 }
