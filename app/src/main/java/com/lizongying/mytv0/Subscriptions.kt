@@ -25,7 +25,7 @@ object Subscriptions {
     const val LOGO_MAX_BYTES = 256L * 1024
 
     /** Lines kept per merged channel; more subs must not mean unbounded urls. */
-    const val MAX_LINES_PER_CHANNEL = 10
+    const val MAX_LINES_PER_CHANNEL = 20
     const val MAX_CHANNELS = 8000
 
     const val EPG_PAST_DAYS = 7
