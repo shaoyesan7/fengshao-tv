@@ -40,19 +40,6 @@ android {
         }
     }
 
-    // ABI splits: slim per-arch packages (arm64 phone / armv7 N1)
-    // alongside the universal package. Same package name + same fixed
-    // signing key + same versionCode, so slim installs over debug
-    // (and vice versa) keeping all config.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = true
-        }
-    }
-
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("fengshao")
