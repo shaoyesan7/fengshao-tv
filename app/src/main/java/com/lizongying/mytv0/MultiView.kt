@@ -84,6 +84,9 @@ object MultiView {
         return groups(channelGroups).indexOf(g).coerceAtLeast(0)
     }
 
+    /** Touch button label: shows the count you switch TO (phones have no menu key). */
+    fun toggleLabel(count: Int): String = if (count == 4) "2画面" else "4画面"
+
     enum class TapAction { SELECT, OPEN_PICKER, FULLSCREEN }
 
     /**

@@ -28,7 +28,8 @@ import androidx.media3.ui.PlayerView
 import com.lizongying.mytv0.models.TVModel
 
 /**
- * Multi-view overlay: 2 cells by default, menu key toggles 4.
+ * Multi-view overlay: 2 cells by default, menu key or the corner touch
+ * button toggles 4 (phones have no menu key); corner button also exits.
  * Sound follows the selected cell. Tap an unselected cell to select it, tap the
  * selected cell (or remote OK) to open the channel picker for that cell,
  * double-tap / long-press OK goes fullscreen; up/down changes the selected
@@ -44,6 +45,8 @@ class MultiViewFragment : Fragment() {
     private var pickerList: RecyclerView? = null
     private var pickerGroupList: RecyclerView? = null
     private var pickerHeader: TextView? = null
+    private var touchBar: LinearLayout? = null
+    private var toggleButton: TextView? = null
     private var pickerGroupIndex = 0
     private var pendingPicker: Runnable? = null
     private var state: MultiView.State? = null
@@ -72,8 +75,64 @@ class MultiViewFragment : Fragment() {
             )
         }
         frame.addView(grid)
+        frame.addView(buildTouchBar())
         root = frame
         return frame
+    }
+
+    /**
+     * Corner touch buttons (top-end, semi-transparent): toggle 2/4 and exit.
+     * Phones have no menu/back keys in landscape, so these must be tappable.
+     * Not focusable: remote focus stays on the cells, menu key still works.
+     */
+    private fun buildTouchBar(): LinearLayout {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        fun button(text: String, onTap: () -> Unit) = TextView(ctx).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            isFocusable = false
+            isClickable = true
+            background = GradientDrawable().apply {
+                setColor(0x99000000.toInt())
+                cornerRadius = 8 * density
+                setStroke((1 * density).toInt(), 0xFF00BFA5.toInt())
+            }
+            val h = (14 * density).toInt()
+            val v = (8 * density).toInt()
+            setPadding(h, v, h, v)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (8 * density).toInt() }
+            setOnClickListener { onTap() }
+        }
+        toggleButton = button(MultiView.toggleLabel(SP.multiCount)) {
+            if (!pickerOpen) toggleCount()
+        }
+        val exitButton = button("退出") {
+            if (!pickerOpen) (activity as? MainActivity)?.exitMultiView()
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = (8 * density).toInt()
+                marginEnd = (8 * density).toInt()
+            }
+            addView(toggleButton)
+            addView(exitButton)
+            visibility = View.GONE
+        }.also { touchBar = it }
+    }
+
+    private fun refreshTouchBar() {
+        val st = state
+        touchBar?.visibility = if (active && st != null && !st.pickerOpen) View.VISIBLE else View.GONE
+        if (st != null) toggleButton?.text = MultiView.toggleLabel(st.count)
     }
 
     fun start() {
@@ -87,6 +146,7 @@ class MultiViewFragment : Fragment() {
         state = MultiView.State(SP.multiCount, startIndex, viewModel.listModel.size)
         active = true
         rebuild()
+        refreshTouchBar()
     }
 
     val pickerOpen: Boolean get() = state?.pickerOpen == true
@@ -96,6 +156,7 @@ class MultiViewFragment : Fragment() {
         cancelPendingPicker()
         state?.closePicker()
         pickerPanel?.visibility = View.GONE
+        touchBar?.visibility = View.GONE
         releasePlayers()
         grid?.removeAllViews()
         cellViews.clear()
@@ -304,6 +365,7 @@ class MultiViewFragment : Fragment() {
         pickerGroupList?.adapter = PickerGroupAdapter()
         pickerList?.adapter = PickerAdapter()
         panel.visibility = View.VISIBLE
+        refreshTouchBar()
         (pickerGroupList?.layoutManager as? LinearLayoutManager)
             ?.scrollToPositionWithOffset(pickerGroupIndex, 0)
         val current = st.channels[st.selected]
@@ -320,6 +382,7 @@ class MultiViewFragment : Fragment() {
     fun closePicker() {
         state?.closePicker()
         pickerPanel?.visibility = View.GONE
+        refreshTouchBar()
         state?.let { cellViews.getOrNull(it.selected)?.requestFocus() }
     }
 
@@ -455,6 +518,7 @@ class MultiViewFragment : Fragment() {
                 val s2 = state ?: return@setOnClickListener
                 if (s2.pickChannel(channelIndex, viewModel.listModel.size)) {
                     pickerPanel?.visibility = View.GONE
+                    refreshTouchBar()
                     playCell(s2.selected)
                     cellViews.getOrNull(s2.selected)?.requestFocus()
                 }
@@ -473,6 +537,7 @@ class MultiViewFragment : Fragment() {
         val st = state ?: return
         SP.multiCount = st.toggleCount()
         rebuild()
+        refreshTouchBar()
         "${st.count}画面".showToast()
     }
 
@@ -499,6 +564,8 @@ class MultiViewFragment : Fragment() {
         pickerList = null
         pickerGroupList = null
         pickerHeader = null
+        touchBar = null
+        toggleButton = null
         super.onDestroyView()
     }
 

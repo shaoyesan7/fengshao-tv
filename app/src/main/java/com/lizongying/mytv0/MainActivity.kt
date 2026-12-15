@@ -436,7 +436,7 @@ class MainActivity : AppCompatActivity() {
         window.decorView.post {
             playerFragment.pausePlayback()
             multiViewFragment.start()
-            "多画面：OK选台，长按OK全屏，上下换台，菜单键切2/4，返回退出".showToast()
+            "多画面：OK选台，长按OK全屏，上下换台，右上角按钮或菜单键切2/4，退出按钮或返回退出".showToast()
         }
     }
 

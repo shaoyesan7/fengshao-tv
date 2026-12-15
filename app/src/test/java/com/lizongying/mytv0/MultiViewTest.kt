@@ -43,6 +43,13 @@ class MultiViewTest {
     }
 
     @Test
+    fun toggleLabelShowsTargetCount() {
+        // Touch button (phones have no menu key) labels the count it switches to.
+        assertEquals("4画面", MultiView.toggleLabel(2))
+        assertEquals("2画面", MultiView.toggleLabel(4))
+    }
+
+    @Test
     fun perCellChannelWrap() {
         val s = MultiView.State(2, 0, 10)
         // Cells start at consecutive channels.
