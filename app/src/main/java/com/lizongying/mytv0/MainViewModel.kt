@@ -647,13 +647,6 @@ class MainViewModel : ViewModel() {
             '[' -> {
                 try {
                     list = gson.fromJson(string, typeTvList)
-                    // 旧缓存无 licenses/dashFlags 字段，Gson 给 null，补空防崩
-                    list.forEach {
-                        @Suppress("UNNECESSARY_SAFE_CALL")
-                        it.licenses = it.licenses ?: emptyList()
-                        @Suppress("UNNECESSARY_SAFE_CALL")
-                        it.dashFlags = it.dashFlags ?: emptyList()
-                    }
                     Log.i(TAG, "导入频道 ${list.size} $list")
                 } catch (e: Exception) {
                     Log.e(TAG, "str2Channels", e)

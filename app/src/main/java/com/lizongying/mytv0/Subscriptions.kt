@@ -86,26 +86,15 @@ object Subscriptions {
                 val cur = byKey[key]
                 if (cur == null) {
                     if (byKey.size >= MAX_CHANNELS) continue
-                    val idx = tv.uris.indices.distinctBy { tv.uris[it] }
-                        .take(MAX_LINES_PER_CHANNEL)
                     byKey[key] = tv.copy(
                         name = name,
-                        uris = idx.map { tv.uris[it] },
-                        licenses = idx.map { tv.licenses.getOrElse(it) { "" } },
-                        dashFlags = idx.map { tv.dashFlags.getOrElse(it) { false } },
+                        uris = tv.uris.distinct().take(MAX_LINES_PER_CHANNEL),
                     )
                 } else {
-                    val allUris = cur.uris + tv.uris
-                    val allLic = cur.uris.indices.map { cur.licenses.getOrElse(it) { "" } } +
-                        tv.uris.indices.map { tv.licenses.getOrElse(it) { "" } }
-                    val allDash = cur.uris.indices.map { cur.dashFlags.getOrElse(it) { false } } +
-                        tv.uris.indices.map { tv.dashFlags.getOrElse(it) { false } }
-                    val idx = allUris.indices.distinctBy { allUris[it] }
+                    val uris = (cur.uris + tv.uris).distinct()
                         .take(MAX_LINES_PER_CHANNEL)
                     byKey[key] = cur.copy(
-                        uris = idx.map { allUris[it] },
-                        licenses = idx.map { allLic[it] },
-                        dashFlags = idx.map { allDash[it] },
+                        uris = uris,
                         logo = cur.logo.ifEmpty { tv.logo },
                         tvgId = cur.tvgId.ifEmpty { tv.tvgId },
                         headers = cur.headers ?: tv.headers,

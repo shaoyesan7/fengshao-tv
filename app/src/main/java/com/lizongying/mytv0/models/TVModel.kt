@@ -5,16 +5,12 @@ import androidx.annotation.OptIn
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.rtmp.RtmpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
-import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
-import androidx.media3.exoplayer.drm.FrameworkMediaDrm
-import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -199,11 +195,7 @@ class TVModel(var tv: TV) : ViewModel() {
 
             _httpDataSource = okHttpDataSource
 
-            val forceDash = !isCatchup &&
-                tv.dashFlags.getOrElse(videoIndexValue) { false }
-            sourceTypeList = if (forceDash) {
-                listOf(SourceType.DASH)
-            } else if (path.lowercase().endsWith(".m3u8")) {
+            sourceTypeList = if (path.lowercase().endsWith(".m3u8")) {
                 listOf(SourceType.HLS)
             } else if (path.lowercase().endsWith(".mpd")) {
                 listOf(SourceType.DASH)
@@ -278,23 +270,7 @@ class TVModel(var tv: TV) : ViewModel() {
 
             SourceType.RTP -> null
 
-            SourceType.DASH -> {
-                val factory = DashMediaSource.Factory(httpDataSource)
-                val license = if (isCatchup) ""
-                    else tv.licenses.getOrElse(videoIndexValue) { "" }
-                val keyset = license.takeIf { it.isNotEmpty() }
-                    ?.let { com.lizongying.mytv0.ClearKey.keysetJson(it) }
-                if (keyset != null) {
-                    factory.setDrmSessionManagerProvider {
-                        DefaultDrmSessionManager.Builder()
-                            .setUuidAndExoMediaDrmProvider(
-                                C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER
-                            )
-                            .build(LocalMediaDrmCallback(keyset))
-                    }
-                }
-                factory.createMediaSource(mediaItem)
-            }
+            SourceType.DASH -> DashMediaSource.Factory(httpDataSource).createMediaSource(mediaItem)
             SourceType.PROGRESSIVE -> ProgressiveMediaSource.Factory(httpDataSource)
                 .createMediaSource(mediaItem)
 
