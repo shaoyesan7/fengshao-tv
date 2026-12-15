@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity() {
     private var programFragment = ProgramFragment()
 
     private val handler = Handler(Looper.myLooper()!!)
-    private val delayHideMenu = 10 * 1000L
+    private val delayHideMenu = UiTimeouts.MENU_HIDE_MS
     private val delayHideSetting = 3 * 60 * 1000L
 
     private var doubleBackToExitPressedOnce = false

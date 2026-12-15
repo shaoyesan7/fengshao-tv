@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.lizongying.mytv0.data.EPG
 import com.lizongying.mytv0.databinding.ProgramBinding
 
@@ -17,7 +18,7 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
     private val binding get() = _binding!!
 
     private val handler = Handler()
-    private val delay: Long = 5000
+    private val delay: Long = UiTimeouts.PROGRAM_HIDE_MS
 
     private lateinit var programAdapter: ProgramAdapter
 
@@ -39,6 +40,18 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
         binding.program.setOnClickListener {
             hideSelf()
         }
+        // Touch browsing must reset the auto-hide timer; previously only
+        // remote focus changes did, so scrolling on the phone made the
+        // guide vanish after 5s mid-selection.
+        binding.list.setOnTouchListener { _, _ ->
+            resetHideTimer()
+            false
+        }
+        binding.list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                resetHideTimer()
+            }
+        })
 
         onVisible()
     }
@@ -51,6 +64,11 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
 
     private val hideRunnable = Runnable {
         hideSelf()
+    }
+
+    private fun resetHideTimer() {
+        handler.removeCallbacks(hideRunnable)
+        handler.postDelayed(hideRunnable, delay)
     }
 
     fun onVisible() {
@@ -74,7 +92,7 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
                 programAdapter.scrollToPositionAndSelect(index)
             }
 
-            handler.postDelayed(hideRunnable, delay)
+            resetHideTimer()
         }
     }
 
@@ -102,8 +120,7 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
     }
 
     override fun onItemFocusChange(epg: EPG, hasFocus: Boolean) {
-        handler.removeCallbacks(hideRunnable)
-        handler.postDelayed(hideRunnable, delay)
+        resetHideTimer()
     }
 
     override fun onItemClick(epg: EPG) {
@@ -122,9 +139,11 @@ class ProgramFragment : Fragment(), ProgramAdapter.ItemListener {
                 hideSelf()
             } else {
                 error.showToast()
+                resetHideTimer()
             }
         } catch (_: Exception) {
             "回看播放失败".showToast()
+            resetHideTimer()
         }
     }
 

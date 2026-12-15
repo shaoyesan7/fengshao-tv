@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.lizongying.mytv0.databinding.MenuBinding
 import com.lizongying.mytv0.models.TVListModel
 import com.lizongying.mytv0.models.TVModel
@@ -78,6 +79,20 @@ class MenuFragment : Fragment(), GroupAdapter.ItemListener, ListAdapter.ItemList
 
         binding.menu.setOnClickListener {
             hideSelf()
+        }
+        // Touch/scroll browsing resets the auto-hide timer (remote focus
+        // already did via onItemFocusChange).
+        val resetTimer = object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                (activity as? MainActivity)?.menuActive()
+            }
+        }
+        for (rv in listOf(binding.group, binding.list)) {
+            rv.setOnTouchListener { _, _ ->
+                (activity as? MainActivity)?.menuActive()
+                false
+            }
+            rv.addOnScrollListener(resetTimer)
         }
 
 //        groupAdapter.focusable(false)

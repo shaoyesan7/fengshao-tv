@@ -2,6 +2,7 @@ package com.lizongying.mytv0
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -80,6 +81,13 @@ class EpgMatcherTest {
         assertNull(match("", "辽宁"))
         assertNull(match("", "不存在的频道xyz"))
         assertNull(match("", ""))
+    }
+
+    @Test
+    fun overlayAutoHideAtLeast30s() {
+        // 节目单/频道菜单滑着滑着消失：自动隐藏不得短于 30 秒
+        assertTrue(UiTimeouts.PROGRAM_HIDE_MS >= 30_000)
+        assertTrue(UiTimeouts.MENU_HIDE_MS >= 30_000)
     }
 
     @Test
