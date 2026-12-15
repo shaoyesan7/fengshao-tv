@@ -7,6 +7,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonSyntaxException
+import com.lizongying.mytv0.AutoRefresh
 import com.lizongying.mytv0.ImageHelper
 import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.M3uParser
@@ -94,7 +95,7 @@ class MainViewModel : ViewModel() {
             )
         ) {
             viewModelScope.launch {
-                if (this@MainViewModel::cacheEPG.isInitialized && cacheEPG.exists()) {
+                if (::cacheEPG.isInitialized && cacheEPG.exists()) {
                     readEPG(withContext(Dispatchers.IO) { cacheEPG.readText() })
                 }
             }
