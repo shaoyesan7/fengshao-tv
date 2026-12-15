@@ -1,0 +1,52 @@
+name: build-debug
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Fetch binary assets from upstream (pinned commit)
+        run: |
+          BASE=https://raw.githubusercontent.com/lizongying/my-tv-0/19ab99c4c2f819fdfd08b09f64219bb7cd93eaa1
+          mkdir -p app/libs gradle/wrapper app/src/main/res/drawable \
+            app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-mdpi \
+            app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi \
+            app/src/main/res/mipmap-xxxhdpi
+          curl -fsSL -o app/libs/lib-decoder-ffmpeg-release.aar $BASE/app/libs/lib-decoder-ffmpeg-release.aar
+          curl -fsSL -o gradle/wrapper/gradle-wrapper.jar $BASE/gradle/wrapper/gradle-wrapper.jar
+          for f in appreciate.png banner0.png logo0.png; do
+            curl -fsSL -o app/src/main/res/drawable/$f $BASE/app/src/main/res/drawable/$f
+          done
+          for d in hdpi mdpi xhdpi xxhdpi xxxhdpi; do
+            curl -fsSL -o app/src/main/res/mipmap-$d/ic_launcher.webp $BASE/app/src/main/res/mipmap-$d/ic_launcher.webp
+          done
+          ls -la app/libs gradle/wrapper
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FengShaoTV-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
