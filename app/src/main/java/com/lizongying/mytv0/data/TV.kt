@@ -18,6 +18,7 @@ data class TV(
     var child: List<TV> = emptyList(),
     var catchup: String = "",
     var catchupSource: String = "",
+    var tvgId: String = "",
 ) : Serializable {
 
     override fun toString(): String {

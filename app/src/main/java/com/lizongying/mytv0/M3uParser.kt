@@ -25,6 +25,9 @@ object M3uParser {
         val catchupRegex = Regex("""catchup\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s,]+))""")
         val catchupSourceRegex =
             Regex("""catchup-source\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s,]+))""")
+        // tvg-id is the EPG channel id (iptv-list: CCTV1/辽宁卫视 exactly
+        // matches our EPG); without it matching fell back to fuzzy names.
+        val tvgIdRegex = Regex("""tvg-id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s,]+))""")
         fun attr(regex: Regex, line: String): String =
             regex.find(line)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
                 ?.trim() ?: ""
@@ -65,6 +68,7 @@ object M3uParser {
                 tv.catchup = attr(catchupRegex, trimmedLine).ifEmpty { headerCatchup }
                 tv.catchupSource =
                     attr(catchupSourceRegex, trimmedLine).ifEmpty { headerCatchupSource }
+                tv.tvgId = attr(tvgIdRegex, trimmedLine)
             } else if (trimmedLine.startsWith("#EXTVLCOPT:http-")) {
                 val keyValue =
                     trimmedLine.substringAfter("#EXTVLCOPT:http-").split("=", limit = 2)
@@ -100,6 +104,7 @@ object M3uParser {
                     emptyList(),
                     withCatchup?.catchup ?: t0.catchup,
                     withCatchup?.catchupSource ?: "",
+                    tvs.firstOrNull { it.tvgId.isNotEmpty() }?.tvgId ?: "",
                 )
             )
         }

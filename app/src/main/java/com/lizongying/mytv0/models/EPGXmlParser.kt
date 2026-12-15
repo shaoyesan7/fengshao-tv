@@ -1,6 +1,7 @@
 package com.lizongying.mytv0.models
 
 import android.util.Xml
+import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.Utils.getDateTimestamp
 import com.lizongying.mytv0.data.EPG
 import org.xmlpull.v1.XmlPullParser
@@ -12,8 +13,13 @@ import java.util.Locale
 class EPGXmlParser {
 
     private val ns: String? = null
+    data class EpgData(
+        val channels: List<EpgMatcher.Channel>,
+        val programmes: Map<String, List<EPG>>,
+    )
+
     private val epg = mutableMapOf<String, MutableList<EPG>>()
-    private val displayNames = mutableMapOf<String, String>()
+    private val displayNames = mutableMapOf<String, MutableList<String>>()
     private val dateFormat = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault())
     private val now = getDateTimestamp()
 
@@ -30,7 +36,7 @@ class EPGXmlParser {
         }
     }
 
-    fun parse(inputStream: InputStream): Map<String, List<EPG>> {
+    fun parse(inputStream: InputStream): EpgData {
         inputStream.use { input ->
             val parser: XmlPullParser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
@@ -44,9 +50,10 @@ class EPGXmlParser {
                         }
 
                         DISPLAY_NAME_TAG -> {
-                            val name = parser.nextText()
+                            val name = parser.nextText().trim()
                             if (channelId.isNotEmpty() && name.isNotEmpty()) {
-                                displayNames[channelId] = name
+                                val names = displayNames.getOrPut(channelId) { mutableListOf() }
+                                if (name !in names) names.add(name)
                             }
                         }
 
@@ -82,13 +89,13 @@ class EPGXmlParser {
             }
         }
 
-        // Key by display name (what channel matching uses), sorted by time.
-        val result = mutableMapOf<String, List<EPG>>()
-        for ((id, list) in epg) {
-            val key = displayNames[id] ?: id
-            result[key] = list.sortedBy { it.beginTime }
-        }
-        return result
+        // Programmes stay keyed by channel id; matching (EpgMatcher) decides
+        // which id a source channel gets. Keying by display name here used to
+        // let same-named channels overwrite each other.
+        val channels = (displayNames.keys + epg.keys).distinct()
+            .map { id -> EpgMatcher.Channel(id, displayNames[id] ?: emptyList()) }
+        val programmes = epg.mapValues { (_, list) -> list.sortedBy { it.beginTime } }
+        return EpgData(channels, programmes)
     }
 
     companion object {

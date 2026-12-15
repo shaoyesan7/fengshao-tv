@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonSyntaxException
 import com.lizongying.mytv0.ImageHelper
+import com.lizongying.mytv0.EpgMatcher
 import com.lizongying.mytv0.M3uParser
 import com.lizongying.mytv0.MyTVApplication
 import com.lizongying.mytv0.R
@@ -200,18 +201,16 @@ class MainViewModel : ViewModel() {
             withContext(Dispatchers.Main) {
                 val e1 = mutableMapOf<String, List<EPG>>()
                 for (m in listModel) {
+                    val channelId = EpgMatcher.match(
+                        m.tv.tvgId, m.tv.name, m.tv.title, res.channels
+                    ) ?: continue
+                    val epg = res.programmes[channelId] ?: continue
+                    m.setEpg(epg)
+                    // Cache under both tvg-id and name so the cache path can
+                    // find it whichever the source provides next launch.
+                    if (m.tv.tvgId.isNotEmpty()) e1[m.tv.tvgId.lowercase()] = epg
                     val name = m.tv.name.ifEmpty { m.tv.title }.lowercase()
-                    if (name.isEmpty()) {
-                        continue
-                    }
-
-                    for ((n, epg) in res) {
-                        if (name.contains(n, ignoreCase = true)) {
-                            m.setEpg(epg)
-                            e1[name] = epg
-                            break
-                        }
-                    }
+                    if (name.isNotEmpty()) e1[name] = epg
                 }
                 cacheEPG.writeText(gson.toJson(e1))
             }
@@ -228,16 +227,15 @@ class MainViewModel : ViewModel() {
             val res: Map<String, List<EPG>> = gson.fromJson(str, typeEPGMap)
 
             withContext(Dispatchers.Main) {
+                // Cache keys are tvg-id / channel name from the last match;
+                // resolve through the same matcher so a renamed channel
+                // still finds its guide instead of a substring neighbour.
+                val cacheChannels = res.keys.map { EpgMatcher.Channel(it, listOf(it)) }
                 for (m in listModel) {
-                    val name = m.tv.name.ifEmpty { m.tv.title }.lowercase()
-                    if (name.isEmpty()) {
-                        continue
-                    }
-
-                    val epg = res[name]
-                    if (epg != null) {
-                        m.setEpg(epg)
-                    }
+                    val key = EpgMatcher.match(
+                        m.tv.tvgId, m.tv.name, m.tv.title, cacheChannels
+                    ) ?: continue
+                    res[key]?.let { m.setEpg(it) }
                 }
             }
             Log.i(TAG, "readEPG success")
