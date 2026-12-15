@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
                     hideFragment(errorFragment)
                     showFragment(loadingFragment)
                     playerFragment.play(tvModel)
-                    infoFragment.show(tvModel)
+                    infoFragment.show(tvModel, playerFragment.videoLabel)
                     if (SP.channelNum) {
                         channelFragment.show(tvModel)
                     }
@@ -459,6 +459,12 @@ class MainActivity : AppCompatActivity() {
             (programFragment.isAdded && !programFragment.isHidden) ||
             (settingFragment.isAdded && !settingFragment.isHidden)
 
+    /** 播放器分辨率变化（切台/换线路）：同步切台信息与快捷条。 */
+    fun onVideoSize(label: String) {
+        infoFragment.setResolution(label)
+        if (quickBarVisible()) quickBarFragment.setResolution(label)
+    }
+
     fun quickBarVisible(): Boolean =
         quickBarFragment.isAdded && !quickBarFragment.isHidden && quickBarFragment.state.visible
 
@@ -481,7 +487,7 @@ class MainActivity : AppCompatActivity() {
         if (settingFragment.isAdded && !settingFragment.isHidden) return
         showFragment(quickBarFragment)
         // Fragment 事务异步，attach 后再建按钮拿焦点。
-        window.decorView.post { quickBarFragment.showWith(quickItems()) }
+        window.decorView.post { quickBarFragment.showWith(quickItems(), playerFragment.videoLabel) }
     }
 
     fun hideQuickBar() {
@@ -499,17 +505,17 @@ class MainActivity : AppCompatActivity() {
             QuickBar.Action.SETTING -> showSetting()
             QuickBar.Action.REWIND -> {
                 if (!playerFragment.seekBy(-30_000)) "当前不能快退（直播未进时移）".showToast()
-                quickBarFragment.refresh(quickItems())
+                quickBarFragment.refresh(quickItems(), playerFragment.videoLabel)
             }
             QuickBar.Action.FAST_FORWARD -> {
                 if (!playerFragment.seekBy(30_000)) "当前不能快进（直播未进时移）".showToast()
-                quickBarFragment.refresh(quickItems())
+                quickBarFragment.refresh(quickItems(), playerFragment.videoLabel)
             }
             QuickBar.Action.LINE -> {
                 val next = model?.switchNextLine() ?: -1
                 if (next < 0) "这个频道只有一条线路".showToast()
                 else "已切到线路 ${next + 1}/${model!!.tv.uris.size}".showToast()
-                quickBarFragment.refresh(quickItems())
+                quickBarFragment.refresh(quickItems(), playerFragment.videoLabel)
             }
             QuickBar.Action.FAVORITE -> {
                 if (model == null) "还没有正在播的频道".showToast()
@@ -518,13 +524,13 @@ class MainActivity : AppCompatActivity() {
                     model.setLike(liked)
                     (if (liked) "已收藏 ${model.tv.title}" else "已取消收藏 ${model.tv.title}").showToast()
                 }
-                quickBarFragment.refresh(quickItems())
+                quickBarFragment.refresh(quickItems(), playerFragment.videoLabel)
             }
             QuickBar.Action.DECODE -> {
                 SP.softDecode = !SP.softDecode
                 switchSoftDecode()
                 (if (SP.softDecode) "已切软解" else "已切硬解").showToast()
-                quickBarFragment.refresh(quickItems())
+                quickBarFragment.refresh(quickItems(), playerFragment.videoLabel)
             }
             QuickBar.Action.EXIT -> finish()
             QuickBar.Action.TIMESHIFT -> {
@@ -554,7 +560,7 @@ class MainActivity : AppCompatActivity() {
     fun onPlayEnd() {
         val tvModel = viewModel.groupModel.getPlaying()!!
         if (SP.repeatInfo) {
-            infoFragment.show(tvModel)
+            infoFragment.show(tvModel, playerFragment.videoLabel)
             if (SP.channelNum) {
                 channelFragment.show(tvModel)
             }

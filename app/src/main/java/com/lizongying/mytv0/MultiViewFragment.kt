@@ -19,6 +19,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -53,6 +54,7 @@ class MultiViewFragment : Fragment() {
     private val players = mutableListOf<ExoPlayer?>()
     private val cellViews = mutableListOf<FrameLayout>()
     private val titleViews = mutableListOf<TextView>()
+    private val cellResolutions = mutableListOf<String>()
     private var lastTapCell = -1
     private var lastTapTime = 0L
     var active = false
@@ -161,6 +163,7 @@ class MultiViewFragment : Fragment() {
         grid?.removeAllViews()
         cellViews.clear()
         titleViews.clear()
+        cellResolutions.clear()
     }
 
     private fun releasePlayers() {
@@ -182,6 +185,7 @@ class MultiViewFragment : Fragment() {
         layout.removeAllViews()
         cellViews.clear()
         titleViews.clear()
+        cellResolutions.clear()
 
         val rows = if (st.count == 4) 2 else 1
         val cols = 2
@@ -225,6 +229,7 @@ class MultiViewFragment : Fragment() {
                 row.addView(frame)
                 cellViews.add(frame)
                 titleViews.add(title)
+                cellResolutions.add("")
                 players.add(createPlayer(playerView, index))
             }
             layout.addView(row)
@@ -260,6 +265,16 @@ class MultiViewFragment : Fragment() {
             .build()
         player.playWhenReady = true
         player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                val label = VideoQuality.label(videoSize.width, videoSize.height)
+                if (cell < cellResolutions.size) cellResolutions[cell] = label
+                val title = channelTitle(cell)
+                if (title.isNotEmpty() && title != "未选频道") {
+                    titleViews.getOrNull(cell)?.text =
+                        if (label.isEmpty()) title else "$title  $label"
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "cell $cell error ${error.errorCodeName}")
                 titleViews.getOrNull(cell)?.text =
@@ -286,6 +301,7 @@ class MultiViewFragment : Fragment() {
             return
         }
         val source = viewModel.listModel.getOrNull(st.channels[cell]) ?: return
+        if (cell < cellResolutions.size) cellResolutions[cell] = ""
         titleViews.getOrNull(cell)?.text = source.tv.title
         // Clone the model so multi-view playback never disturbs the main
         // player's ready/errInfo observers or catchup state.

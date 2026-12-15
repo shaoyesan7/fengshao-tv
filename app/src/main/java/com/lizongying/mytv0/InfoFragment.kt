@@ -70,7 +70,13 @@ class InfoFragment : Fragment() {
         (activity as MainActivity).ready(TAG)
     }
 
-    fun show(tvModel: TVModel) {
+    fun setResolution(label: String) {
+        if (!isAdded || _binding == null) return
+        binding.resolution.text = label
+        binding.resolution.visibility = if (label.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    fun show(tvModel: TVModel, resolution: String = "") {
         // TODO make sure attached
         if (!isAdded) {
             Log.e(TAG, "Fragment not attached to a context.")
@@ -84,6 +90,7 @@ class InfoFragment : Fragment() {
         val imageHelper = application.imageHelper
 
         binding.title.text = tv.title
+        setResolution(resolution)
 
         when (tv.title) {
             else -> {

@@ -13,7 +13,7 @@
         <LinearLayout
             android:id="@+id/info"
             android:layout_width="400dp"
-            android:layout_height="80dp"
+            android:layout_height="96dp"
             android:layout_gravity="center_horizontal|bottom"
             android:layout_marginBottom="20dp"
                 android:orientation="horizontal">
@@ -44,6 +44,18 @@
                         android:gravity="start"
                         android:textColor="@color/title_blur"
                         android:textSize="20sp" />
+
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:id="@+id/resolution"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="start"
+                        android:layout_marginTop="4dp"
+                        android:gravity="start"
+                        android:singleLine="true"
+                        android:textColor="@color/title_blur"
+                        android:textSize="14sp"
+                        android:visibility="gone" />
 
                     <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/desc"

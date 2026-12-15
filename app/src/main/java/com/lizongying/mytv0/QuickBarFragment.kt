@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.fragment.app.Fragment
 
 /**
@@ -22,6 +23,7 @@ class QuickBarFragment : Fragment() {
     val state = QuickBar.State()
     private val handler = Handler(Looper.getMainLooper())
     private var bar: LinearLayout? = null
+    private var resolutionView: TextView? = null
     private var items: List<QuickBar.Item> = emptyList()
 
     private val autoHide = Runnable {
@@ -39,10 +41,12 @@ class QuickBarFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         bar = view.findViewById(R.id.quick_bar)
+        resolutionView = view.findViewById(R.id.quick_resolution)
     }
 
     /** 用最新状态重建按钮并显示，焦点落在上次位置。 */
-    fun showWith(newItems: List<QuickBar.Item>) {
+    fun showWith(newItems: List<QuickBar.Item>, resolution: String = "") {
+        setResolution(resolution)
         items = newItems
         state.show(System.currentTimeMillis(), items.size)
         rebuild()
@@ -50,11 +54,17 @@ class QuickBarFragment : Fragment() {
     }
 
     /** 线路/时移状态变化后原地刷新标签，不丢焦点。 */
-    fun refresh(newItems: List<QuickBar.Item>) {
+    fun refresh(newItems: List<QuickBar.Item>, resolution: String? = null) {
+        if (resolution != null) setResolution(resolution)
         items = newItems
         state.touch(System.currentTimeMillis())
         rebuild()
         scheduleHide()
+    }
+
+    fun setResolution(label: String) {
+        resolutionView?.text = if (label.isEmpty()) "" else "当前 $label"
+        resolutionView?.visibility = if (label.isEmpty()) View.GONE else View.VISIBLE
     }
 
     fun onHidden() {
@@ -114,6 +124,7 @@ class QuickBarFragment : Fragment() {
     override fun onDestroyView() {
         handler.removeCallbacks(autoHide)
         bar = null
+        resolutionView = null
         super.onDestroyView()
     }
 }

@@ -7,6 +7,27 @@
     android:focusable="false">
 
     <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/quick_resolution"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/quick_bar_bg"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <LinearLayout
         android:id="@+id/quick_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -21,4 +42,5 @@
         android:paddingTop="8dp"
         android:paddingEnd="10dp"
         android:paddingBottom="8dp" />
+    </LinearLayout>
 </FrameLayout>

@@ -33,6 +33,8 @@ class PlayerFragment : Fragment() {
     private var player: ExoPlayer? = null
 
     private var tvModel: TVModel? = null
+    var videoLabel: String = ""
+        private set
     private val aspectRatio = 16f / 9f
 
     private val handler = Handler(Looper.myLooper()!!)
@@ -81,6 +83,8 @@ class PlayerFragment : Fragment() {
         player?.playWhenReady = true
         player?.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoLabel = VideoQuality.label(videoSize.width, videoSize.height)
+                (activity as? MainActivity)?.onVideoSize(videoLabel)
                 val ratio = playerView.measuredWidth.div(playerView.measuredHeight)
                 val layoutParams = playerView.layoutParams
                 if (ratio < aspectRatio) {
@@ -176,6 +180,7 @@ class PlayerFragment : Fragment() {
     @OptIn(UnstableApi::class)
     fun play(tvModel: TVModel) {
         this.tvModel = tvModel
+        videoLabel = ""
         player?.run {
           try {
             tvModel.getVideoUrl() ?: return
