@@ -361,7 +361,7 @@ class SettingFragment : Fragment() {
             viewModel.setDisplaySeconds(SP.DEFAULT_DISPLAY_SECONDS)
 
             SP.epg = SP.DEFAULT_EPG
-            viewModel.updateEPG()
+            viewModel.updateEPG(force = true)
 
             R.string.config_restored.showToast()
         }

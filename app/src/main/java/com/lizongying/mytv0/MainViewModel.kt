@@ -71,29 +71,63 @@ class MainViewModel : ViewModel() {
         return getDateFormat(timeFormat)
     }
 
-    fun updateEPG() {
-        viewModelScope.launch {
-            var success = false
-            if (!epgUrl.isNullOrEmpty()) {
-                success = updateEPG(epgUrl!!)
+    private var epgJob: kotlinx.coroutines.Job? = null
+    private var lastEpgSuccessMs = 0L
+
+    private fun epgCandidates(): List<String> =
+        AutoRefresh.epgCandidates(SP.epg, epgUrl, SP.DEFAULT_EPG)
+
+    /**
+     * Refresh the guide in the background. Cached guide is shown first
+     * (init), a fresh download replaces it, failure keeps the old one
+     * (readEPG never clears on empty match). Duplicate calls while a
+     * fetch is running / just succeeded are throttled: they only
+     * re-apply the cache, e.g. onto models rebuilt by a subscription
+     * refresh. [force] bypasses the throttle (user just changed EPG).
+     */
+    fun updateEPG(force: Boolean = false) {
+        if (epgJob?.isActive == true) return
+        val candidates = epgCandidates()
+        if (candidates.isEmpty()) return
+        if (!force && !AutoRefresh.shouldFetchEpg(
+                System.currentTimeMillis(), lastEpgSuccessMs, EPG_MIN_INTERVAL_MS
+            )
+        ) {
+            viewModelScope.launch {
+                if (this@MainViewModel::cacheEPG.isInitialized && cacheEPG.exists()) {
+                    readEPG(withContext(Dispatchers.IO) { cacheEPG.readText() })
+                }
             }
-            if (!success && !SP.epg.isNullOrEmpty()) {
-                updateEPG(SP.epg!!)
+            return
+        }
+        epgJob = viewModelScope.launch {
+            for (url in candidates) {
+                if (updateEPG(url)) {
+                    lastEpgSuccessMs = System.currentTimeMillis()
+                    break
+                }
             }
         }
     }
 
+    /**
+     * Startup auto-refresh: subscription (when the switch is on) and
+     * guide (always) re-download in the background. Cached channels /
+     * guide are already on screen; failures keep them untouched.
+     */
     fun updateConfig() {
-        if (SP.configAutoLoad) {
-            SP.configUrl?.let {
-                if (it.startsWith("http")) {
-                    viewModelScope.launch {
-                        Log.i(TAG, "update config url: $it")
-                        importFromUrl(it)
-                        updateEPG()
-                    }
-                }
+        val plan = AutoRefresh.plan(SP.configAutoLoad, SP.configUrl, epgCandidates())
+        Log.i(TAG, "startup refresh plan: $plan")
+        if (plan.refreshSubscription) {
+            val url = SP.configUrl!!
+            viewModelScope.launch {
+                Log.i(TAG, "update config url: $url")
+                importFromUrl(url, silent = true)
+                // Re-apply / fetch guide onto the (possibly rebuilt) models.
+                updateEPG()
             }
+        } else if (plan.refreshEpg) {
+            updateEPG()
         }
     }
 
@@ -137,8 +171,10 @@ class MainViewModel : ViewModel() {
             R.string.channel_read_error.showToast()
         }
 
+        // File handle up front: a network guide fetch finishing before
+        // the cache coroutine ran used to die on the lateinit write.
+        cacheEPG = File(appDirectory, CACHE_EPG)
         viewModelScope.launch {
-            cacheEPG = File(appDirectory, CACHE_EPG)
             if (!cacheEPG.exists()) {
                 withContext(Dispatchers.IO) { cacheEPG.createNewFile() }
             } else {
@@ -150,6 +186,10 @@ class MainViewModel : ViewModel() {
                     Log.i(TAG, "cacheEPG failure")
                 }
             }
+            // Cached guide is on screen; now refresh it in the
+            // background on every startup, whatever the subscription
+            // auto-load switch says. Failure keeps the cache.
+            updateEPG()
         }
 
         initialized = true
@@ -319,7 +359,7 @@ class MainViewModel : ViewModel() {
         return success
     }
 
-    private suspend fun importFromUrl(url: String, id: String = "") {
+    private suspend fun importFromUrl(url: String, id: String = "", silent: Boolean = false) {
         val urls = getUrls(url).map { Pair(it, url) }
 
         var err = 0
@@ -333,10 +373,17 @@ class MainViewModel : ViewModel() {
 
                     if (response.isSuccessful) {
                         val str = response.bodyAlias()?.string() ?: ""
-                        withContext(Dispatchers.Main) {
-                            tryStr2Channels(str, null, b, id)
+                        if (silent && !AutoRefresh.looksLikePlaylist(str)) {
+                            // Background refresh got an error page / empty
+                            // body: keep the cached channel list as-is.
+                            Log.e(TAG, "background refresh rejected non-playlist body")
+                            err = R.string.channel_format_error
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                tryStr2Channels(str, null, b, id, silent)
+                            }
+                            err = 0
                         }
-                        err = 0
                         shouldBreak = true
                     } else {
                         Log.e(TAG, "Request status ${response.codeAlias()}")
@@ -360,7 +407,7 @@ class MainViewModel : ViewModel() {
             if (shouldBreak) break
         }
 
-        if (err != 0) {
+        if (err != 0 && !silent) {
             err.showToast()
         }
     }
@@ -396,7 +443,9 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun tryStr2Channels(str: String, file: File?, url: String, id: String = "") {
+    fun tryStr2Channels(
+        str: String, file: File?, url: String, id: String = "", silent: Boolean = false
+    ) {
         try {
             if (str2Channels(str)) {
                 Log.i(TAG, "write to cacheFile $cacheFile $str")
@@ -413,17 +462,21 @@ class MainViewModel : ViewModel() {
                         source
                     )
                 }
-                _channelsOk.value = true
-                R.string.channel_import_success.showToast()
+                // Silent background refresh must not re-fire channelsOk:
+                // its observer re-readies the playing channel.
+                if (!silent) {
+                    _channelsOk.value = true
+                    R.string.channel_import_success.showToast()
+                }
                 Log.i(TAG, "channel import success")
             } else {
-                R.string.channel_import_error.showToast()
+                if (!silent) R.string.channel_import_error.showToast()
                 Log.w(TAG, "channel import error")
             }
         } catch (e: Exception) {
             Log.e(TAG, "tryStr2Channels", e)
             file?.deleteOnExit()
-            R.string.channel_read_error.showToast()
+            if (!silent) R.string.channel_read_error.showToast()
         }
     }
 
@@ -520,6 +573,12 @@ class MainViewModel : ViewModel() {
             }
         }
 
+        if (list.isEmpty()) {
+            // Never replace a working channel list with an empty parse.
+            Log.e(TAG, "parsed channel list is empty, keeping current")
+            return false
+        }
+
         groupModel.initTVGroup()
 
         val map: MutableMap<String, MutableList<TVModel>> = mutableMapOf()
@@ -570,6 +629,7 @@ class MainViewModel : ViewModel() {
         private const val TAG = "MainViewModel"
         const val CACHE_FILE_NAME = "channels.txt"
         const val CACHE_EPG = "epg.xml"
+        private const val EPG_MIN_INTERVAL_MS = 30 * 60 * 1000L
         val DEFAULT_CHANNELS_FILE = R.raw.channels
     }
 }

@@ -36,6 +36,8 @@ object SP {
 
     private const val KEY_CONFIG_AUTO_LOAD = "config_auto_load"
 
+    private const val KEY_CONFIG_AUTO_LOAD_MIGRATED = "config_auto_load_migrated"
+
     private const val KEY_CHANNEL = "channel"
 
     private const val KEY_DEFAULT_LIKE = "default_like"
@@ -81,7 +83,10 @@ object SP {
     const val DEFAULT_POSITION_GROUP = 1
     const val DEFAULT_POSITION = 0
     const val DEFAULT_REPEAT_INFO = true
-    const val DEFAULT_CONFIG_AUTO_LOAD = false
+    // Default on: subscription + guide refresh in the background on
+    // startup (cache shown first, failure keeps cache). Was false,
+    // which left the guide stale forever.
+    const val DEFAULT_CONFIG_AUTO_LOAD = true
     var DEFAULT_SOURCES = ""
 
     private lateinit var sp: SharedPreferences
@@ -107,6 +112,18 @@ object SP {
                         }, typeSourceList
                     ) ?: ""
                 }
+            }
+
+        // One-time migration: installs that stored the old default
+        // (auto-load off) get flipped on once; afterwards the user's
+        // own toggle in settings is respected.
+        AutoRefresh.migratedAutoLoad(sp.getBoolean(KEY_CONFIG_AUTO_LOAD_MIGRATED, false))
+            ?.let { value ->
+                sp.edit()
+                    .putBoolean(KEY_CONFIG_AUTO_LOAD, value)
+                    .putBoolean(KEY_CONFIG_AUTO_LOAD_MIGRATED, true)
+                    .apply()
+                Log.i(TAG, "config auto-load migrated to $value")
             }
 
         Log.i(TAG, "group position $positionGroup")
