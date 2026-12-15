@@ -129,6 +129,8 @@ dependencies {
 
 // Gate: no APK unless unit tests pass (CI runs assembleDebug only,
 // so bind the test task here instead of editing the workflow).
-tasks.named("assembleDebug") {
-    dependsOn("testDebugUnitTest")
+tasks.configureEach {
+    if (name == "assembleDebug") {
+        dependsOn("testDebugUnitTest")
+    }
 }
