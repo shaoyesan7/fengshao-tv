@@ -114,39 +114,41 @@ object MultiView {
             else -> TapAction.SELECT
         }
 
-    /** Per-cell decode budget. Single-rendition sources (telecom PLTV is
-     * 1080p only) ignore the size cap, so line degradation below is what
-     * actually saves a low-end box; the cap still helps ABR sources. */
+    /** Per-cell decode budget. 1053: no quality drop in multi-view.
+     * Field evidence: on the same N1, another player runs 4x1080p
+     * smoothly, while our 1052 grid stuttered with distorted audio --
+     * the cost was our TextureView GPU compositing (4x1080p YUV->RGB
+     * sampling on the Mali-450) plus tiny buffers, not the streams.
+     * Cells now render through SurfaceView (decoder -> display overlay
+     * plane, no GPU sampling), start on the first (HD telecom) line,
+     * and never degrade to an SD line. The size/bitrate caps stay only
+     * as an ABR sanity bound at 1080p; single-rendition sources pass
+     * through untouched. Buffer bytes are per cell and generous so
+     * network jitter does not starve the audio renderer. */
     data class DecodeProfile(
         val maxWidth: Int, val maxHeight: Int, val maxBitrate: Int,
         val targetBufferBytes: Int, val forceLowestBitrate: Boolean,
     )
 
     fun decodeProfile(count: Int, lowEnd: Boolean): DecodeProfile = when {
-        count == 4 && lowEnd -> DecodeProfile(854, 480, 1_200_000, 3 * 1024 * 1024, true)
-        count == 4 -> DecodeProfile(1280, 720, 2_000_000, 4 * 1024 * 1024, true)
-        lowEnd -> DecodeProfile(1280, 720, 2_500_000, 6 * 1024 * 1024, false)
-        else -> DecodeProfile(1920, 1080, 6_000_000, 8 * 1024 * 1024, false)
+        count == 4 && lowEnd -> DecodeProfile(1920, 1080, 20_000_000, 8 * 1024 * 1024, false)
+        count == 4 -> DecodeProfile(1920, 1080, 20_000_000, 12 * 1024 * 1024, false)
+        lowEnd -> DecodeProfile(1920, 1080, 20_000_000, 12 * 1024 * 1024, false)
+        else -> DecodeProfile(1920, 1080, 20_000_000, 16 * 1024 * 1024, false)
     }
 
-    /** Height above which a cell must try a lower line on this device. */
-    fun degradeHeightLimit(count: Int, lowEnd: Boolean): Int = when {
-        count == 4 && lowEnd -> 576
-        count == 4 -> 720
-        lowEnd -> 720
-        else -> 1080
-    }
+    /** No height triggers line degradation any more (1053): quality
+     * first, error fallback below still rescues a dead line. */
+    fun degradeHeightLimit(count: Int, lowEnd: Boolean): Int = Int.MAX_VALUE
 
-    /** Low-end boxes start on the backup (usually SD) line when one exists:
-     * starting on the 1080p line first is what froze cell 0 on the N1. */
-    fun startLine(count: Int, lowEnd: Boolean, lineCount: Int): Int =
-        if (lowEnd && lineCount > 1) 1 else 0
+    /** Start on the first line (HD telecom line is ordered first);
+     * the old backup-SD start was a quality drop the user rejected. */
+    fun startLine(count: Int, lowEnd: Boolean, lineCount: Int): Int = 0
 
     fun shouldDegradeLine(
         count: Int, lowEnd: Boolean, height: Int,
         lineIndex: Int, lineCount: Int, attempts: Int,
-    ): Boolean = height > degradeHeightLimit(count, lowEnd) &&
-        lineIndex + 1 < lineCount && attempts < 2
+    ): Boolean = false
 
     /** Next line to try after a decode/playback error; -1 = give up.
      * Wraps to line 0 once when degradation started on a backup line. */

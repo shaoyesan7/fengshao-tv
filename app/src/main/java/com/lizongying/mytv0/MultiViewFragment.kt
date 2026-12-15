@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -40,12 +41,16 @@ import com.lizongying.mytv0.models.TVModel
  * cell's channel; back closes the picker first, then exits to single view.
  * N1 (2GB) survival rules, learned the hard way (1048): the main player is
  * fully released before entering (a paused main player still holds a hardware
- * decoder, so cell 2 got none and stayed black while cell 0 froze); each cell
- * uses its own TextureView (multiple SurfaceViews punch holes in each other
- * on Android 7.1/Amlogic); low-end boxes start cells on the backup SD line
- * and degrade further if a line still comes in above the height limit, since
- * single-rendition 1080p sources ignore track-selector size caps; cell starts
+ * decoder, so cell 2 got none and stayed black while cell 0 froze); cell starts
  * are staggered; non-selected cells have their audio track disabled.
+ * 1053 smoothness without quality drop: each cell is a SurfaceView so the
+ * hardware decoder writes straight to a display overlay plane. 1049-1052
+ * used TextureView, whose GPU compositing of 4x1080p on the N1's Mali-450
+ * stuttered and distorted audio even though the same box plays 4x1080p
+ * smoothly in other players; the old multi-SurfaceView black cells traced
+ * to the paused main player holding a decoder, fixed by the full release
+ * above (plus staggered starts and the 1052 auto-rebuild after a pick).
+ * Cells start on the first (HD) line and never degrade to SD.
  */
 class MultiViewFragment : Fragment() {
 
@@ -70,6 +75,7 @@ class MultiViewFragment : Fragment() {
     private val cellAudioOn = mutableListOf<Boolean>()
     private var generation = 0
     private val cellViews = mutableListOf<FrameLayout>()
+    private val borderViews = mutableListOf<View>()
     private val titleViews = mutableListOf<TextView>()
     private val cellResolutions = mutableListOf<String>()
     private var lastTapCell = -1
@@ -185,6 +191,7 @@ class MultiViewFragment : Fragment() {
         grid?.removeAllViews()
         playerViews.clear()
         cellViews.clear()
+        borderViews.clear()
         titleViews.clear()
         cellResolutions.clear()
     }
@@ -224,6 +231,7 @@ class MultiViewFragment : Fragment() {
         layout.removeAllViews()
         playerViews.clear()
         cellViews.clear()
+        borderViews.clear()
         titleViews.clear()
         cellResolutions.clear()
 
@@ -246,11 +254,26 @@ class MultiViewFragment : Fragment() {
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     setBackgroundColor(Color.BLACK)
                 }
-                // Inflated from XML: surface_type=texture_view has no runtime
-                // setter in Media3. TextureView per cell, because multiple
-                // SurfaceViews black out / freeze each other on the N1.
+                // Inflated from XML: surface_type=surface_view has no runtime
+                // setter in Media3. SurfaceView per cell for decoder ->
+                // overlay-plane direct output (1053, see class doc).
                 val playerView = (LayoutInflater.from(requireContext())
                     .inflate(R.layout.multi_cell_player, frame, false) as PlayerView).apply {
+                    isFocusable = false
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                // Media-overlay z-order: cell surfaces sit above the window
+                // background but below window content, so the title, picker
+                // panel and corner buttons still draw over the video.
+                (playerView.videoSurfaceView as? SurfaceView)
+                    ?.setZOrderMediaOverlay(true)
+                // Selection border as an overlay: a SurfaceView punches a
+                // hole through the cell frame's own background, so the
+                // stroke must live in a view above the surface.
+                val border = View(requireContext()).apply {
+                    isClickable = false
                     isFocusable = false
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -267,6 +290,7 @@ class MultiViewFragment : Fragment() {
                     )
                 }
                 frame.addView(playerView)
+                frame.addView(border)
                 frame.addView(title)
                 frame.setOnClickListener { onCellTap(index) }
                 frame.setOnFocusChangeListener { _, hasFocus ->
@@ -274,6 +298,7 @@ class MultiViewFragment : Fragment() {
                 }
                 row.addView(frame)
                 cellViews.add(frame)
+                borderViews.add(border)
                 playerViews.add(playerView)
                 titleViews.add(title)
                 cellResolutions.add("")
@@ -322,21 +347,28 @@ class MultiViewFragment : Fragment() {
         }
         trackSelectors[cell] = trackSelector
         cellAudioOn[cell] = cell == st?.selected
+        // Generous buffers (1053): the old 3-8s / 3MB budget rebuffered
+        // under 4-stream jitter and the audio renderer underran
+        // (distorted sound). Playback still starts after ~1.5s buffered.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (st?.count == 4) 3_000 else 4_000,
-                if (st?.count == 4) 8_000 else 12_000,
-                1_000, 2_000
+                if (st?.count == 4) 12_000 else 15_000,
+                if (st?.count == 4) 24_000 else 30_000,
+                1_500, 3_000
             )
             .setTargetBufferBytes(profile.targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val renderersFactory = DefaultRenderersFactory(ctx).apply {
-            // Hardware first in multi-view even if single view prefers soft:
-            // 2-4 software decodes would bury the N1 CPU. Fallback lets a
-            // failed hardware instance retry on another decoder, not black.
+            // Hardware only for video in multi-view, even if single view
+            // prefers soft: one software 1080p decode would bury the N1
+            // CPU and stutter every cell + distort the selected audio.
+            // Decoder fallback OFF so a failed hardware instance errors
+            // into the line-switch path instead of silently falling back
+            // to the FFmpeg software decoder. MODE_ON still allows the
+            // FFmpeg audio renderer when the platform has none (e.g. AC3).
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            setEnableDecoderFallback(true)
+            setEnableDecoderFallback(false)
         }
         val player = ExoPlayer.Builder(ctx)
             .setRenderersFactory(renderersFactory)
@@ -353,8 +385,9 @@ class MultiViewFragment : Fragment() {
                     titleViews.getOrNull(cell)?.text =
                         if (label.isEmpty()) title else "$title  $label"
                 }
-                // Single-rendition 1080p ignores the size cap: drop to the
-                // next (usually SD) line instead of freezing the grid.
+                // 1053: shouldDegradeLine is always false (no quality
+                // drop); kept as the single decision point if a future
+                // device ever needs degradation again.
                 val s2 = state ?: return
                 val lineCount = viewModel.listModel
                     .getOrNull(s2.channels.getOrElse(cell) { -1 })?.tv?.uris?.size ?: 0
@@ -475,9 +508,9 @@ class MultiViewFragment : Fragment() {
                 }
             }
         }
-        cellViews.forEachIndexed { i, frame ->
-            frame.background = GradientDrawable().apply {
-                setColor(Color.BLACK)
+        borderViews.forEachIndexed { i, border ->
+            border.background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
                 setStroke(if (i == st.selected) 6 else 2,
                     if (i == st.selected) 0xFF00BFA5.toInt() else 0xFF444444.toInt())
             }

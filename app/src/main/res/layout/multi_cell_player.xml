@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Multi-view cell: TextureView surface (surface_type has no runtime
-     setter in Media3, XML only). Multiple SurfaceViews black out / freeze
-     each other on the N1 (Android 7.1/Amlogic); textures composite safely. -->
+<!-- Multi-view cell: SurfaceView surface (surface_type has no runtime
+     setter in Media3, XML only). 1053: back from TextureView -- on the
+     N1 (Mali-450) GPU-compositing 4x1080p textures stuttered and
+     distorted audio, while SurfaceView lets the hardware decoder write
+     straight to a display overlay plane (what smooth players on this
+     box do). The earlier multi-SurfaceView black cells were caused by
+     the paused main player holding a decoder; that is now fully
+     released before entering, cell starts are staggered, and a picker
+     pick auto-rebuilds the grid (1052), all kept. -->
 <androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/black"
     app:resize_mode="fit"
     app:shutter_background_color="@android:color/black"
-    app:surface_type="texture_view"
+    app:surface_type="surface_view"
     app:use_controller="false" />

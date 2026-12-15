@@ -173,28 +173,27 @@ class MultiViewTest {
     }
 
     @Test
-    fun n1DecodeDegrade() {
-        // N1 (lowEnd): 2-view caps 720p, 4-view caps 480p/lowest bitrate.
-        assertEquals(720, MultiView.decodeProfile(2, lowEnd = true).maxHeight)
-        val four = MultiView.decodeProfile(4, lowEnd = true)
-        assertEquals(480, four.maxHeight)
-        assertTrue(four.forceLowestBitrate)
-        assertTrue(four.targetBufferBytes < MultiView.decodeProfile(2, true).targetBufferBytes)
-        // Phone: 2-view may stay 1080p.
-        assertEquals(1080, MultiView.decodeProfile(2, lowEnd = false).maxHeight)
-        // Low-end starts on backup SD line; single-line channels stay on 0.
-        assertEquals(1, MultiView.startLine(2, lowEnd = true, lineCount = 3))
-        assertEquals(0, MultiView.startLine(2, lowEnd = true, lineCount = 1))
-        assertEquals(0, MultiView.startLine(4, lowEnd = false, lineCount = 3))
-        // 1080p single-rendition line on N1 must degrade to next line...
-        assertTrue(MultiView.shouldDegradeLine(2, true, 1080, lineIndex = 0, lineCount = 2, attempts = 0))
-        assertTrue(MultiView.shouldDegradeLine(4, true, 720, lineIndex = 1, lineCount = 3, attempts = 1))
-        // ...but SD line, last line, exhausted attempts, and phone 2-view do not.
-        assertFalse(MultiView.shouldDegradeLine(2, true, 576, 1, 2, 0))
-        assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 2, 3, 0))
-        assertFalse(MultiView.shouldDegradeLine(4, true, 1080, 0, 3, 2))
-        assertFalse(MultiView.shouldDegradeLine(2, false, 1080, 0, 2, 0))
-        // Error fallback: next line, wrap once from backup to line 0, then give up.
+    fun n1DecodeNoQualityDrop() {
+        // 1053: multi-view never drops quality -- same N1 plays 4x1080p
+        // smoothly in other players; our stutter was TextureView GPU
+        // compositing + tiny buffers, fixed by SurfaceView direct output
+        // and generous buffers, not by SD lines or size caps.
+        for (count in listOf(2, 4)) for (lowEnd in listOf(true, false)) {
+            val profile = MultiView.decodeProfile(count, lowEnd)
+            assertEquals(1920, profile.maxWidth)
+            assertEquals(1080, profile.maxHeight)
+            assertFalse(profile.forceLowestBitrate)
+            assertTrue(profile.targetBufferBytes >= 8 * 1024 * 1024)
+        }
+        // Every cell starts on the first (HD) line, low-end included.
+        assertEquals(0, MultiView.startLine(2, lowEnd = true, lineCount = 3))
+        assertEquals(0, MultiView.startLine(4, lowEnd = true, lineCount = 3))
+        assertEquals(0, MultiView.startLine(4, lowEnd = false, lineCount = 1))
+        // No line degradation at any height; dead lines use error fallback.
+        assertFalse(MultiView.shouldDegradeLine(2, true, 1080, lineIndex = 0, lineCount = 2, attempts = 0))
+        assertFalse(MultiView.shouldDegradeLine(4, true, 1080, lineIndex = 0, lineCount = 3, attempts = 0))
+        assertFalse(MultiView.shouldDegradeLine(4, true, 2160, lineIndex = 0, lineCount = 3, attempts = 0))
+        // Error fallback: next line, wrap once, then give up.
         assertEquals(1, MultiView.nextLineAfterError(0, 3, 0))
         assertEquals(0, MultiView.nextLineAfterError(2, 3, 1))
         assertEquals(-1, MultiView.nextLineAfterError(0, 1, 0))
