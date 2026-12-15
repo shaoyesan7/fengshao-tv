@@ -164,7 +164,9 @@ object Utils {
 
     fun getUrls(url: String): List<String> {
         return if (url.startsWith("https://raw.githubusercontent.com") || url.startsWith("https://github.com")) {
-            listOf(
+            // 直连优先、代理兜底：只走代理时代理全挂/缓存旧文件会让
+            // 订阅刷新静默失败、一直用旧频道表（真机都市只有旧标清线）。
+            listOf(url) + listOf(
                 "https://gh.llkk.cc/",
                 "https://github.moeyy.xyz/",
                 "https://mirror.ghproxy.com/",

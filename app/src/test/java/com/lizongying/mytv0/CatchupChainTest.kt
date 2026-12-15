@@ -286,4 +286,35 @@ class CatchupChainTest {
             buildFirst(m3u).url
         )
     }
+
+    // 辽宁地方台同组同名新旧两线（不同频道ID）：全保留为多线路，
+    // 新线第一；真机曾只剩一条旧标清线。
+    @Test
+    fun liaoningSameNameKeepsNewAndOldLines() {
+        fun entry(name: String, id: String) =
+            "#EXTINF:-1 tvg-id=\"$name\" tvg-name=\"$name\" catchup=\"default\" " +
+            "catchup-source=\"http://10.255.128.136/PLTV/88888888/224/1/$id/index.m3u8?fmt=ts2hls&playseek={(b)yyyyMMddHHmmss}-{(e)yyyyMMddHHmmss}\" " +
+            "group-title=\"辽宁地方\",$name\n" +
+            "http://10.255.128.136/PLTV/88888888/224/1/$id/index.m3u8?fmt=ts2hls"
+        val pairs = listOf(
+            "辽宁都市" to ("801420" to "00000217"),
+            "辽宁体育" to ("801421" to "00000219"),
+            "辽宁生活" to ("447161" to "00000220"),
+            "辽宁北方" to ("713343" to "00000222"),
+        )
+        val m3u = "#EXTM3U\n" + pairs.joinToString("\n") { (name, ids) ->
+            entry(name, ids.first) + "\n" + entry(name, ids.second)
+        }
+        val channels = M3uParser.parse(m3u).channels
+        assertEquals(4, channels.size)
+        for ((name, ids) in pairs) {
+            val ch = channels.first { it.name == name }
+            assertEquals("$name 应保留2线", 2, ch.uris.size)
+            assertTrue(ch.uris[0].contains(ids.first))
+            assertTrue(ch.uris[1].contains(ids.second))
+        }
+        // 合并层同样不丢线
+        val merged = Subscriptions.mergeChannels(listOf(channels))
+        assertEquals(2, merged.first { it.name == "辽宁都市" }.uris.size)
+    }
 }

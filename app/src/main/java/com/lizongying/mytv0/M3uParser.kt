@@ -94,7 +94,9 @@ object M3uParser {
             tvMap[key] = if (!tvMap.containsKey(key)) listOf(tv) else tvMap[key]!! + tv
         }
         for ((_, tvs) in tvMap) {
-            val uris = tvs.map { t -> t.uris }.flatten()
+            // 同组同名多条不同 URL 全保留为多线路（新线在前）；
+            // 只去掉完全重复的 URL，保序。
+            val uris = tvs.map { t -> t.uris }.flatten().distinct()
             val t0 = tvs[0]
             val withCatchup = tvs.firstOrNull { it.catchupSource.isNotEmpty() }
             l.add(
