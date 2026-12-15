@@ -454,6 +454,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun panelVisible(): Boolean =
+        (menuFragment.isAdded && !menuFragment.isHidden) ||
+            (programFragment.isAdded && !programFragment.isHidden) ||
+            (settingFragment.isAdded && !settingFragment.isHidden)
+
     fun quickBarVisible(): Boolean =
         quickBarFragment.isAdded && !quickBarFragment.isHidden && quickBarFragment.state.visible
 
@@ -955,7 +960,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             KeyEvent.KEYCODE_MENU -> {
-                showSetting()
+                // 菜单键=设置，再按关闭（KeyMap 定版）。
+                if (settingFragment.isAdded && !settingFragment.isHidden) {
+                    hideFragment(settingFragment)
+                    showTimeFragment()
+                } else if (!panelVisible()) {
+                    hideQuickBar()
+                    showSetting()
+                }
                 return true
             }
 
@@ -994,11 +1006,23 @@ class MainActivity : AppCompatActivity() {
             }
 
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                showProgram()
+                // 左键=频道组/频道列表；面板开着时左右是内部焦点，不触发。
+                if (!panelVisible()) {
+                    hideQuickBar()
+                    showFragment(menuFragment)
+                    return true
+                }
+                return false
             }
 
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                showSetting()
+                // 右键=节目单/回看。
+                if (!panelVisible()) {
+                    hideQuickBar()
+                    showProgram()
+                    return true
+                }
+                return false
             }
 
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
